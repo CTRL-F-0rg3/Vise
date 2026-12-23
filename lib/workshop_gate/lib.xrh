@@ -1,1 +1,0 @@
-public extern fn wg_gate_init() -> i32;
