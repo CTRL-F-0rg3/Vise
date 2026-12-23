@@ -1,0 +1,63 @@
+// Nazwy, które kompilator rezerwuje, i nazwy w wygenerowanym kodzie.
+
+// Słowa xore, które w Vise są zwykłymi nazwami.
+const XORE_WORDS : str = " alocator and as async await catch crate elif ensures enum extern fail fn impl import inline let match mut none not or own private public pure requires self Self some trait type unsafe use where fasm region free true false print ";
+// Słowa Vise.
+const VISE_WORDS : str = " uniform in out inout varying const struct if else for while do break continue return discard true false void bool int float vec2 vec3 vec4 mat2 mat3 mat4 sampler2D switch case default ";
+// Typy, które wygenerowany moduł bierze z biblioteki albo tworzy sam.
+const MODULE_TYPES : str = " Vertex Context Frame Texture Vec2 Vec3 Vec4 Mat2 Mat3 Mat4 ";
+
+public fn is_xore_word(name : str) -> bool = has_word(XORE_WORDS, name);
+
+public fn is_vise_word(name : str) -> bool = has_word(VISE_WORDS, name);
+
+public fn is_module_type(name : str) -> bool = has_word(MODULE_TYPES, name);
+
+// Przedrostki `vise_` i `Vise` należą do języka.
+public fn is_reserved(name : str) -> bool = begins(name, "vise_") or begins(name, "Vise");
+
+// Zmienna o nazwie będącej słowem xore dostaje przedrostek.
+public fn local(name : str) -> str = if is_xore_word(name) { f"vise_name_{name}" } else { name };
+
+public fn function(name : str) -> str = f"vise_fn_{name}";
+
+public fn constant(name : str) -> str = f"vise_const_{name}";
+
+// `tlo` → `Tlo`, `okno_cien` → `OknoCien`; `none`, gdy pliku o takiej nazwie xore nie wczyta.
+public fn shader_type(file : str) -> str? {
+    if file.len() == 0 or is_xore_word(file) or not is_lower(file[0]) {
+        return none;
+    }
+    let mut result : str = "";
+    let mut starts_word : bool = true;
+    for index in 0..file.len() {
+        let c : u8 = file[index];
+        if c == '_' as u8 {
+            starts_word = true;
+        } elif is_lower(c) or (c >= '0' as u8 and c <= '9' as u8) or (c >= 'A' as u8 and c <= 'Z' as u8) {
+            let letter : u8 = if starts_word and is_lower(c) { c - 32 } else { c };
+            result = f"{result}{letter as char}";
+            starts_word = false;
+        } else {
+            return none;
+        }
+    }
+    some(result)
+}
+
+fn is_lower(c : u8) -> bool = c >= 'a' as u8 and c <= 'z' as u8;
+
+fn has_word(words : str, wanted : str) -> bool {
+    let mut start : usize = 1;
+    for index in 1..words.len() {
+        if words[index] == ' ' as u8 {
+            if words[start..index] == wanted {
+                return true;
+            }
+            start = index + 1;
+        }
+    }
+    false
+}
+
+fn begins(text : str, prefix : str) -> bool = text.len() >= prefix.len() and text[0..prefix.len()] == prefix;

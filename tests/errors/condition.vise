@@ -1,0 +1,7 @@
+// expect: V0400 expected `bool`, found `int`
+#version vise 1
+
+out vec4 frag;
+void vertex() {  }
+void fragment() { if (1) discard; }
+

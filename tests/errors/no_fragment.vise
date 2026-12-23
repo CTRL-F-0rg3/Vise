@@ -1,0 +1,4 @@
+// expect: V0500 the shader has no `void fragment()`
+#version vise 1
+out vec4 frag;
+void vertex() {}

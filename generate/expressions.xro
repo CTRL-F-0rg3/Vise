@@ -1,0 +1,356 @@
+// Wyrażenia Vise jako wyrażenia xore.
+
+use crate::builtins;
+use crate::builtins::{Builtin, Shape};
+use crate::check;
+use crate::check::{Checked, Use};
+use crate::names;
+use crate::syntax::{ExprId, ExprKind, Role, Struct, Tree};
+use crate::types;
+use crate::types::Type;
+
+public fn text(tree : Tree, checked : Checked, id : ExprId) -> str = match tree.expressions[id].kind {
+    ExprKind::Int(digits) => digits,
+    ExprKind::Float(digits) => digits,
+    ExprKind::Bool(value) => if value { "true" } else { "false" },
+    ExprKind::Name(name) => named(checked.uses[id], name),
+    ExprKind::Unary(operator, value) => unary(tree, checked, operator, value),
+    ExprKind::Binary(operator, left, right) => binary(tree, checked, operator, left, right),
+    ExprKind::Choose(condition, yes, no) => {
+        let ty : Type = checked.types[id];
+        f"if {text(tree, checked, condition)} \{ {typed(tree, checked, yes, ty)} \} else \{ {typed(tree, checked, no, ty)} \}"
+    }
+    ExprKind::Call(name, arguments) => match checked.uses[id] {
+        Use::Construct => construct(tree, checked, checked.types[id], arguments),
+        Use::Function(index) => call_function(tree, checked, index, arguments),
+        _ => call_builtin(tree, checked, name.text, arguments),
+    },
+    ExprKind::Member(base, member) => match checked.types[base] {
+        Type::Struct(_) => f"{operand(tree, checked, base)}.{member.text}",
+        _ => {
+            let parts : [usize] = types::components(member.text, types::size(checked.types[base])) ?? [];
+            pick(operand(tree, checked, base), types::xore_name(checked.types[base]), parts)
+        }
+    },
+    ExprKind::Index(base, index) => element(tree, checked, base, index),
+};
+
+fn named(meaning : Use, name : str) -> str = match meaning {
+    Use::Global(role) => match role {
+        Role::Uniform => f"vise_shader.{name}",
+        Role::Attribute => f"vise_input.{name}",
+        Role::Varying => f"vise_point.{name}",
+        Role::Output => "vise_output",
+        Role::Constant => f"{names::constant(name)}()",
+    },
+    Use::Position | Use::FragCoord => "vise_point.vise_position",
+    Use::Resolution => "vector::vec2(vise_frame.width, vise_frame.height)",
+    _ => names::local(name),
+};
+
+// Wartość początkowa zmiennej bez `=`.
+public fn zero(tree : Tree, ty : Type) -> str = match ty {
+    Type::Bool => "false",
+    Type::Int => "0",
+    Type::Float => "0.0",
+    Type::Vec(_) | Type::Mat(_) => f"vector::splat_{types::name(ty)}(0.0)",
+    Type::Sampler => "texture::empty()",
+    Type::Struct(name) => {
+        let owner : Struct = check::find_struct(tree, name) ?? { return ""; };
+        let mut inside : str = "";
+        for field in owner.fields {
+            inside = f"{inside} {field.name.text}: {zero(tree, check::known_type(tree, field.ty.text) ?? Type::Invalid)},";
+        }
+        f"{name} \{{inside} \}"
+    }
+    _ => "()",
+};
+
+// ---------- zamiana typów ----------
+
+// Wartość `id` jako `to`: int → float, a liczba → wektor albo macierz z samych takich liczb.
+public fn converted(tree : Tree, checked : Checked, id : ExprId, to : Type) -> str {
+    let from : Type = checked.types[id];
+    if from == to {
+        return text(tree, checked, id);
+    }
+    let number : str = if from == Type::Int { as_float(tree, checked, id) } else { text(tree, checked, id) };
+    if to == Type::Float { number } else { f"vector::splat_{types::name(to)}({number})" }
+}
+
+fn as_float(tree : Tree, checked : Checked, id : ExprId) -> str = match tree.expressions[id].kind {
+    ExprKind::Int(digits) => f"{digits}.0",
+    _ => f"{operand(tree, checked, id)} as f32",
+};
+
+// Literał `1.0` w xore bez podpowiedzi jest typu f64, więc czasem trzeba dopisać typ.
+fn typed(tree : Tree, checked : Checked, id : ExprId, to : Type) -> str {
+    let value : str = converted(tree, checked, id, to);
+    if to == Type::Float and is_literal(tree, id) { f"{value} as f32" } else { value }
+}
+
+fn is_literal(tree : Tree, id : ExprId) -> bool = match tree.expressions[id].kind {
+    ExprKind::Int(_) | ExprKind::Float(_) => true,
+    ExprKind::Unary(_, value) => is_literal(tree, value),
+    _ => false,
+};
+
+// ---------- operatory ----------
+
+// Wyrażenie jako część większego: w nawiasach, jeśli bez nich mogłoby znaczyć co innego.
+fn operand(tree : Tree, checked : Checked, id : ExprId) -> str = protect(text(tree, checked, id));
+
+fn protect(value : str) -> str {
+    let mut depth : usize = 0;
+    for index in 0..value.len() {
+        let c : u8 = value[index];
+        if c == '(' as u8 {
+            depth += 1;
+        } elif c == ')' as u8 {
+            depth -= 1;
+        } elif depth == 0 and (c == ' ' as u8 or c == '-' as u8 or c == '{' as u8) {
+            return f"({value})";
+        }
+    }
+    value
+}
+
+fn unary(tree : Tree, checked : Checked, operator : str, value : ExprId) -> str {
+    let inner : str = operand(tree, checked, value);
+    if operator == "!" {
+        return f"not {inner}";
+    }
+    match checked.types[value] {
+        Type::Vec(_) | Type::Mat(_) => f"vector::neg_{types::name(checked.types[value])}({text(tree, checked, value)})",
+        _ => f"-{inner}",
+    }
+}
+
+fn binary(tree : Tree, checked : Checked, operator : str, left : ExprId, right : ExprId) -> str {
+    let symbol : str = match operator {
+        "&&" => "and",
+        "||" => "or",
+        "^^" => "!=",
+        "==" | "!=" | "<" | ">" | "<=" | ">=" => operator,
+        _ => {
+            return arithmetic(tree, checked, operator, left, right);
+        }
+    };
+    let common : Type = if checked.types[left] == checked.types[right] { checked.types[left] } else { Type::Float };
+    sides(tree, checked, symbol, left, right, common)
+}
+
+// Gdy po obu stronach są literały, typ trzeba dopisać przy jednym z nich.
+fn sides(tree : Tree, checked : Checked, symbol : str, left : ExprId, right : ExprId, common : Type) -> str {
+    let first : str = if is_literal(tree, right) { typed(tree, checked, left, common) } else { converted(tree, checked, left, common) };
+    f"{protect(first)} {symbol} {protect(converted(tree, checked, right, common))}"
+}
+
+public fn arithmetic(tree : Tree, checked : Checked, operator : str, left : ExprId, right : ExprId) -> str {
+    let a : Type = checked.types[left];
+    let b : Type = checked.types[right];
+    if a == Type::Int and b == Type::Int {
+        return match operator {
+            "/" => f"vector::div_int({text(tree, checked, left)}, {text(tree, checked, right)})",
+            "%" => f"vector::rem_int({text(tree, checked, left)}, {text(tree, checked, right)})",
+            _ => f"{operand(tree, checked, left)} {operator} {operand(tree, checked, right)}",
+        };
+    }
+    if types::is_scalar(a) and types::is_scalar(b) {
+        return sides(tree, checked, operator, left, right, Type::Float);
+    }
+    let name : str = match operator {
+        "+" => "add",
+        "-" => "sub",
+        "*" => "mul",
+        _ => "div",
+    };
+    let has_matrix : bool = types::columns(a) > 0 or types::columns(b) > 0;
+    if name == "mul" and has_matrix and not types::is_scalar(a) and not types::is_scalar(b) {
+        let types_text : str = if a == b { types::name(a) } else { f"{types::name(a)}_{types::name(b)}" };
+        return f"vector::mul_{types_text}({text(tree, checked, left)}, {text(tree, checked, right)})";
+    }
+    let common : Type = if types::is_scalar(a) { b } else { a };
+    let each : str = if name == "mul" and has_matrix { "mul_parts" } else { name };
+    f"vector::{each}_{types::name(common)}({converted(tree, checked, left, common)}, {converted(tree, checked, right, common)})"
+}
+
+// ---------- składowe ----------
+
+// Wartość użyta kilka razy: krótką nazwę można powtórzyć, resztę liczymy raz.
+fn is_plain(value : str) -> bool {
+    for index in 0..value.len() {
+        if value[index] == '(' as u8 or value[index] == ' ' as u8 {
+            return false;
+        }
+    }
+    true
+}
+
+// `v.zyx`
+fn pick(value : str, type_name : str, parts : [usize]) -> str {
+    if parts.len() == 1 {
+        return f"{value}.{types::component_name(parts[0])}";
+    }
+    let source : str = if is_plain(value) { value } else { "vise_whole" };
+    let mut inside : str = "";
+    for index in 0..parts.len() {
+        inside = f"{inside}{if index == 0 { "" } else { ", " }}{source}.{types::component_name(parts[index])}";
+    }
+    let made : str = f"vector::vec{parts.len()}({inside})";
+    if source == value { made } else { f"\{ let vise_whole : {type_name} = {value}; {made} \}" }
+}
+
+fn element(tree : Tree, checked : Checked, base : ExprId, index : ExprId) -> str {
+    let is_matrix : bool = types::columns(checked.types[base]) > 0;
+    match tree.expressions[index].kind {
+        ExprKind::Int(digits) => {
+            let place : usize = (digits[0] - '0' as u8) as usize;
+            let part : str = if is_matrix { f"c{place}" } else { types::component_name(place) };
+            f"{operand(tree, checked, base)}.{part}"
+        }
+        _ => f"vector::at_{types::name(checked.types[base])}({text(tree, checked, base)}, {text(tree, checked, index)})",
+    }
+}
+
+// ---------- wywołania ----------
+
+fn list(items : [str]) -> str {
+    let mut result : str = "";
+    for index in 0..items.len() {
+        result = if index == 0 { items[index] } else { f"{result}, {items[index]}" };
+    }
+    result
+}
+
+fn call_function(tree : Tree, checked : Checked, index : usize, arguments : [ExprId]) -> str {
+    let mut given : [str] = ["vise_shader", "vise_frame"];
+    for place in 0..arguments.len() {
+        let wanted : Type = check::known_type(tree, tree.functions[index].parameters[place].ty.text) ?? Type::Invalid;
+        given.push(converted(tree, checked, arguments[place], wanted));
+    }
+    f"{names::function(tree.functions[index].name.text)}({list(given)})"
+}
+
+fn call_builtin(tree : Tree, checked : Checked, name : str, arguments : [ExprId]) -> str {
+    let builtin : Builtin = builtins::find(name, arguments.len()) ?? { return ""; };
+    let mut found : [Type] = [];
+    for argument in arguments {
+        found.push(checked.types[argument]);
+    }
+    let common : Type = builtins::common_type(builtin, found) ?? Type::Invalid;
+    let first : str = text(tree, checked, arguments[0]);
+    match builtin.shape {
+        Shape::Sample => return f"{protect(first)}.sample({text(tree, checked, arguments[1])})",
+        Shape::TextureSize => return f"{protect(first)}.size()",
+        Shape::Pixels => return f"raster::pixels({first}, vise_frame)",
+        _ => {}
+    }
+    let mut given : [str] = [];
+    for index in 0..arguments.len() {
+        let wanted : Type = if builtin.shape == Shape::Refract and index == 2 { Type::Float } else { common };
+        given.push(converted(tree, checked, arguments[index], wanted));
+    }
+    f"builtin::{builtin.name}_{types::name(common)}({list(given)})"
+}
+
+fn construct(tree : Tree, checked : Checked, ty : Type, arguments : [ExprId]) -> str = match ty {
+    Type::Bool => scalar(tree, checked, ty, arguments[0]),
+    Type::Int => scalar(tree, checked, ty, arguments[0]),
+    Type::Float => scalar(tree, checked, ty, arguments[0]),
+    Type::Vec(size) => vector(tree, checked, size, arguments),
+    Type::Mat(size) => matrix(tree, checked, size, arguments),
+    Type::Struct(name) => {
+        let owner : Struct = check::find_struct(tree, name) ?? { return ""; };
+        let mut fields : [str] = [];
+        for index in 0..arguments.len() {
+            let wanted : Type = check::known_type(tree, owner.fields[index].ty.text) ?? Type::Invalid;
+            fields.push(f"{owner.fields[index].name.text}: {converted(tree, checked, arguments[index], wanted)}");
+        }
+        f"{name} \{ {list(fields)} \}"
+    }
+    _ => "",
+};
+
+// `float(x)`, `int(x)`, `bool(x)`
+fn scalar(tree : Tree, checked : Checked, to : Type, argument : ExprId) -> str {
+    let from : Type = checked.types[argument];
+    let value : str = operand(tree, checked, argument);
+    if from == to {
+        return value;
+    }
+    if to == Type::Bool {
+        return f"{value} != {if from == Type::Int { "0" } else { "0.0" }}";
+    }
+    if from == Type::Bool {
+        return if to == Type::Int { f"if {value} \{ 1 \} else \{ 0 \}" } else { f"if {value} \{ 1.0 as f32 \} else \{ 0.0 as f32 \}" };
+    }
+    f"{value} as {types::xore_name(to)}"
+}
+
+fn vector(tree : Tree, checked : Checked, size : usize, arguments : [ExprId]) -> str {
+    let first : Type = checked.types[arguments[0]];
+    if arguments.len() == 1 and types::is_scalar(first) {
+        return converted(tree, checked, arguments[0], Type::Vec(size));
+    }
+    if arguments.len() == 1 and types::size(first) == size {
+        return text(tree, checked, arguments[0]);
+    }
+    let mut parts : [str] = [];
+    let mut saved : str = "";
+    for index in 0..arguments.len() {
+        let ty : Type = checked.types[arguments[index]];
+        if types::is_scalar(ty) {
+            parts.push(converted(tree, checked, arguments[index], Type::Float));
+        } else {
+            let value : str = operand(tree, checked, arguments[index]);
+            let source : str = if is_plain(value) { value } else { f"vise_part{index}" };
+            if source != value {
+                saved = f"{saved}let {source} : {types::xore_name(ty)} = {value}; ";
+            }
+            for component in 0..types::size(ty) {
+                if parts.len() < size {
+                    parts.push(f"{source}.{types::component_name(component)}");
+                }
+            }
+        }
+    }
+    let made : str = f"vector::vec{size}({list(parts)})";
+    if saved == "" { made } else { f"\{ {saved}{made} \}" }
+}
+
+fn matrix(tree : Tree, checked : Checked, size : usize, arguments : [ExprId]) -> str {
+    let first : Type = checked.types[arguments[0]];
+    if types::is_scalar(first) and arguments.len() == 1 {
+        return f"vector::diagonal_mat{size}({converted(tree, checked, arguments[0], Type::Float)})";
+    }
+    if first == Type::Mat(size) {
+        return text(tree, checked, arguments[0]);
+    }
+    let mut columns : [str] = [];
+    if types::columns(first) > 0 {
+        // Lewy górny róg większej macierzy.
+        for column in 0..size {
+            let mut rows : [str] = [];
+            for row in 0..size {
+                rows.push(f"vise_whole.c{column}.{types::component_name(row)}");
+            }
+            columns.push(f"vector::vec{size}({list(rows)})");
+        }
+        return f"\{ let vise_whole : {types::xore_name(first)} = {text(tree, checked, arguments[0])}; vector::mat{size}({list(columns)}) \}";
+    }
+    if arguments.len() == size {
+        for argument in arguments {
+            columns.push(text(tree, checked, argument));
+        }
+    } else {
+        for column in 0..size {
+            let mut rows : [str] = [];
+            for row in 0..size {
+                rows.push(converted(tree, checked, arguments[column * size + row], Type::Float));
+            }
+            columns.push(f"vector::vec{size}({list(rows)})");
+        }
+    }
+    f"vector::mat{size}({list(columns)})"
+}

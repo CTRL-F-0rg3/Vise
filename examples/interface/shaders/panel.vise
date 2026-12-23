@@ -1,0 +1,42 @@
+#version vise 1
+#include <ui>
+
+// Panel interfejsu: zaokrąglone rogi, gradient, ramka i cień.
+
+struct Shadow {
+    vec2 offset;
+    float softness;
+    vec4 color;
+};
+
+// Miejsce panelu w pikselach; cień wystaje poza nie.
+uniform vec2 corner;
+uniform vec2 size;
+uniform float radius = 16.0;
+uniform float border_width = 1.5;
+uniform vec4 top_color = vec4(0.19, 0.20, 0.28, 0.94);
+uniform vec4 bottom_color = vec4(0.12, 0.12, 0.18, 0.94);
+uniform vec4 border_color = vec4(1.0, 1.0, 1.0, 0.18);
+uniform Shadow shade = Shadow(vec2(0.0, 10.0), 24.0, vec4(0.0, 0.0, 0.0, 0.55));
+
+in vec2 position;
+varying vec2 v_point;
+out vec4 frag;
+
+void vertex() {
+    v_point = position;
+    vise_position = pixels(position);
+}
+
+void fragment() {
+    vec2 half_size = size / 2;
+    vec2 center = corner + half_size;
+    float edge = rounded_box(v_point, center, half_size, radius);
+
+    vec4 body = mix(top_color, bottom_color, (v_point.y - corner.y) / size.y);
+    body = over(fade(border_color, border(edge, border_width)), body);
+    body.a *= coverage(edge);
+
+    float shadow_edge = rounded_box(v_point - shade.offset, center, half_size, radius);
+    frag = over(body, fade(shade.color, shadow(shadow_edge, shade.softness)));
+}

@@ -1,0 +1,7 @@
+// expect: V0400 a component cannot be set twice
+#version vise 1
+
+out vec4 frag;
+void vertex() {  }
+void fragment() { frag.xx = vec2(1); }
+

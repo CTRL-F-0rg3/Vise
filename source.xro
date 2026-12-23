@@ -1,0 +1,191 @@
+// Pliki z kodem i komunikaty o błędach w nich.
+
+use import std::env;
+use import std::fs;
+
+extern fn dprintf(fd : i32, format : str, ...) -> i32;
+
+const STDERR : i32 = 2;
+// Katalog z plikami dla `#include <nazwa>` w bibliotece vise.
+const INCLUDE_DIR : str = "vise/include";
+const SYSTEM_LIBRARIES : str = "/usr/lib/xore";
+public const EXTENSION : str = ".vise";
+
+public struct Source {
+    public path : str,
+    public text : str,
+}
+
+// Miejsce w kodzie: numer pliku i bajty od `start` do `end`.
+public struct At {
+    public file  : usize,
+    public start : usize,
+    public end   : usize,
+}
+
+public enum Code {
+    Syntax,
+    Include,
+    Name,
+    Type,
+    Stage,
+}
+
+public struct Problem {
+    code    : Code,
+    message : str,
+    help    : str,
+    at      : At,
+}
+
+public struct Report {
+    public sources  : [Source],
+    public problems : [Problem],
+}
+
+public fn empty_report() -> Report = Report { sources: [], problems: [] };
+
+impl Report {
+    public fn add(mut self, code : Code, at : At, message : str, help : str = "") -> unit {
+        self.problems.push(Problem { code, message, help, at });
+    }
+
+    public fn failed(self) -> bool = self.problems.len() > 0;
+
+    public fn print(self) -> unit {
+        for problem in self.problems {
+            show(problem, self.sources[problem.at.file]);
+        }
+    }
+}
+
+public fn error(message : str) -> unit {
+    write(f"error: {message}\n");
+}
+
+// Od `at` do końca `other`, jeśli oba są w tym samym pliku.
+public fn join(at : At, other : At) -> At = if at.file == other.file { At { end: other.end, ..at } } else { at };
+
+// ---------- wypisywanie, w tym samym układzie co błędy xore ----------
+
+struct Place {
+    line       : usize,
+    column     : usize,
+    line_start : usize,
+    line_end   : usize,
+}
+
+fn show(problem : Problem, source : Source) -> unit {
+    let place : Place = locate(source.text, problem.at.start);
+    let number : str = f"{place.line}";
+    let margin : str = repeat(" ", number.len());
+    write(f"error[{code_text(problem.code)}]: {problem.message}\n");
+    write(f"{margin}--> {source.path}:{place.line}:{place.column}\n");
+    write(f"{margin} |\n");
+    write(f"{number} | {source.text[place.line_start..place.line_end]}\n");
+    let end : usize = if problem.at.end < place.line_end { problem.at.end } else { place.line_end };
+    let width : usize = characters(source.text, problem.at.start, end);
+    write(f"{margin} | {indentation(source.text, place.line_start, problem.at.start)}{repeat("^", if width > 0 { width } else { 1 })}\n");
+    if problem.help.len() > 0 {
+        write(f"{margin} = help: {problem.help}\n");
+    }
+    write("\n");
+}
+
+fn code_text(code : Code) -> str = match code {
+    Code::Syntax => "V0100",
+    Code::Include => "V0200",
+    Code::Name => "V0300",
+    Code::Type => "V0400",
+    Code::Stage => "V0500",
+};
+
+fn locate(text : str, position : usize) -> Place {
+    let mut line : usize = 1;
+    let mut line_start : usize = 0;
+    for index in 0..position {
+        if text[index] == '\n' as u8 {
+            line += 1;
+            line_start = index + 1;
+        }
+    }
+    let mut line_end : usize = position;
+    while line_end < text.len() and text[line_end] != '\n' as u8 {
+        line_end += 1;
+    }
+    Place { line, column: characters(text, line_start, position) + 1, line_start, line_end }
+}
+
+// Liczba znaków UTF-8; bajty `10xxxxxx` są dalszym ciągiem znaku.
+fn characters(text : str, start : usize, end : usize) -> usize {
+    let mut count : usize = 0;
+    for index in start..end {
+        if text[index] & 0xC0 != 0x80 {
+            count += 1;
+        }
+    }
+    count
+}
+
+// Odstęp pod początek błędu; tabulatory zostają tabulatorami.
+fn indentation(text : str, start : usize, end : usize) -> str {
+    let mut result : str = "";
+    for index in start..end {
+        if text[index] == '\t' as u8 {
+            result = f"{result}\t";
+        } elif text[index] & 0xC0 != 0x80 {
+            result = f"{result} ";
+        }
+    }
+    result
+}
+
+fn repeat(text : str, count : usize) -> str {
+    let mut result : str = "";
+    for _ in 0..count {
+        result = f"{result}{text}";
+    }
+    result
+}
+
+fn write(text : str) -> unit {
+    dprintf(STDERR, "%.*s", text.len() as i32, text);
+}
+
+// ---------- pliki ----------
+
+public fn directory(path : str) -> str {
+    let cut : usize = after_last(path, '/' as u8);
+    path[0..cut]
+}
+
+public fn file_name(path : str) -> str = path[after_last(path, '/' as u8)..path.len()];
+
+public fn ends_with(text : str, ending : str) -> bool {
+    text.len() >= ending.len() and text[text.len() - ending.len()..text.len()] == ending
+}
+
+// Pozycja za ostatnim `wanted`; 0, gdy go nie ma.
+fn after_last(text : str, wanted : u8) -> usize {
+    let mut index : usize = text.len();
+    while index > 0 and text[index - 1] != wanted {
+        index -= 1;
+    }
+    index
+}
+
+// Plik dla `#include <nazwa>`: w bibliotekach z `$XORE_PATH`, potem w systemowych.
+public fn library_file(name : str) -> str? {
+    let paths : str = f"{env::var("XORE_PATH") ?? ""}:{SYSTEM_LIBRARIES}:";
+    let mut start : usize = 0;
+    for index in 0..paths.len() {
+        if paths[index] == ':' as u8 {
+            let path : str = f"{paths[start..index]}/{INCLUDE_DIR}/{name}{EXTENSION}";
+            if index > start and fs::is_file(path) {
+                return some(path);
+            }
+            start = index + 1;
+        }
+    }
+    none
+}

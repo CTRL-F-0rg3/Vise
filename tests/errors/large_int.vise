@@ -1,0 +1,5 @@
+// expect: V0400 this number does not fit in `int`
+#version vise 1
+out vec4 frag;
+void vertex() {}
+void fragment() { frag = vec4(3000000000); }

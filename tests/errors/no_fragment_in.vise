@@ -1,0 +1,7 @@
+// expect: V0500 `position` works only directly in `vertex()`
+#version vise 1
+in vec2 position;
+out vec4 frag;
+void vertex() {  }
+void fragment() { frag = vec4(position, 0, 1); }
+

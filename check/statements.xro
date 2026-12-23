@@ -1,0 +1,197 @@
+// Sprawdzanie instrukcji.
+
+use crate::check;
+use crate::check::{Checker, Local, Stage, Use};
+use crate::check::expressions;
+use crate::source::{At, Code};
+use crate::syntax::{BlockId, ExprId, ExprKind, Name, Role, StmtId, StmtKind, Tree};
+use crate::types;
+use crate::types::Type;
+
+public fn block(mut c : Checker, tree : Tree, id : BlockId) -> unit {
+    let outer : usize = c.locals.len();
+    for statement in tree.blocks[id] {
+        check_statement(c, tree, statement);
+    }
+    forget_after(c, outer);
+}
+
+fn forget_after(mut c : Checker, count : usize) -> unit {
+    while c.locals.len() > count {
+        c.locals.pop();
+    }
+}
+
+fn check_statement(mut c : Checker, tree : Tree, id : StmtId) -> unit {
+    let at : At = tree.statements[id].at;
+    match tree.statements[id].kind {
+        StmtKind::Declare(ty, name, value, constant) => declare(c, tree, ty, name, value, constant),
+        StmtKind::Assign(target, operator, value) => assign(c, tree, target, operator, value),
+        StmtKind::Expr(value) => {
+            expressions::expression(c, tree, value);
+            match tree.expressions[value].kind {
+                ExprKind::Call(_, _) => {}
+                _ => c.error(Code::Syntax, at, "this value is not used"),
+            }
+        }
+        StmtKind::If(condition, yes, no) => {
+            expect(c, tree, condition, Type::Bool);
+            block(c, tree, yes);
+            match no {
+                some(other) => block(c, tree, other),
+                none => {}
+            }
+        }
+        StmtKind::Loop(first, condition, step, body) => {
+            let outer : usize = c.locals.len();
+            optional(c, tree, first);
+            match condition {
+                some(value) => expect(c, tree, value, Type::Bool),
+                none => {}
+            }
+            c.loops += 1;
+            block(c, tree, body);
+            c.loops -= 1;
+            optional(c, tree, step);
+            forget_after(c, outer);
+        }
+        StmtKind::Block(inner) => block(c, tree, inner),
+        StmtKind::Return(value) => returned(c, tree, value, at),
+        StmtKind::Break | StmtKind::Continue => if c.loops == 0 {
+            c.error(Code::Syntax, at, "there is no loop here");
+        },
+        StmtKind::Discard => if c.stage != Stage::Fragment {
+            c.error(Code::Stage, at, "`discard` works only directly in `fragment()`");
+        },
+    }
+}
+
+fn optional(mut c : Checker, tree : Tree, id : StmtId?) -> unit {
+    match id {
+        some(statement) => check_statement(c, tree, statement),
+        none => {}
+    }
+}
+
+fn expect(mut c : Checker, tree : Tree, id : ExprId, wanted : Type) -> unit {
+    let found : Type = expressions::expression(c, tree, id);
+    if not types::fits(found, wanted) {
+        c.error(Code::Type, tree.expr_at(id), f"expected `{types::name(wanted)}`, found `{types::name(found)}`");
+    }
+}
+
+fn declare(mut c : Checker, tree : Tree, ty_name : Name, name : Name, value : ExprId?, constant : bool) -> unit {
+    let ty : Type = check::value_type(c, tree, ty_name, false);
+    check::check_name(c, name);
+    match value {
+        some(id) => expect(c, tree, id, ty),
+        none => if constant {
+            c.error(Code::Type, name.at, "a constant needs a value");
+        },
+    }
+    c.locals.push(Local { name: name.text, ty, constant });
+}
+
+fn assign(mut c : Checker, tree : Tree, target : ExprId, operator : str, value : ExprId) -> unit {
+    let wanted : Type = expressions::expression(c, tree, target);
+    let found : Type = expressions::expression(c, tree, value);
+    writable(c, tree, target);
+    let result : Type = if operator == "" { found } else { expressions::arithmetic(operator, wanted, found) ?? {
+        c.error(Code::Type, tree.expr_at(value), f"cannot use `{operator}=` with `{types::name(wanted)}` and `{types::name(found)}`");
+        return;
+    } };
+    if not types::fits(result, wanted) {
+        c.error(Code::Type, tree.expr_at(value), f"expected `{types::name(wanted)}`, found `{types::name(result)}`");
+    }
+}
+
+// Czy do tego miejsca można coś przypisać?
+fn writable(mut c : Checker, tree : Tree, id : ExprId) -> unit {
+    let at : At = tree.expr_at(id);
+    match tree.expressions[id].kind {
+        ExprKind::Member(base, member) => {
+            let parts : [usize] = types::components(member.text, types::size(c.checked.types[base])) ?? [];
+            for index in 0..parts.len() {
+                for earlier in 0..index {
+                    if parts[earlier] == parts[index] {
+                        c.error(Code::Type, member.at, "a component cannot be set twice");
+                        return;
+                    }
+                }
+            }
+            match tree.expressions[base].kind {
+                // `v.xy.x = 1.0` nie ma sensu, wystarczy `v.x`.
+                ExprKind::Member(_, inner) => if types::size(c.checked.types[base]) > 1 and inner.text.len() > 1 and types::components(inner.text, 4) != none and parts.len() > 0 and is_vector_part(c, tree, base) {
+                    c.error(Code::Type, at, "cannot set components of components");
+                    return;
+                },
+                _ => {}
+            }
+            writable(c, tree, base);
+        }
+        ExprKind::Index(base, index) => {
+            match tree.expressions[index].kind {
+                ExprKind::Int(_) => writable(c, tree, base),
+                _ => c.error(Code::Type, tree.expr_at(index), "when setting an element the index must be a number"),
+            }
+        }
+        ExprKind::Name(name) => {
+            let allowed : bool = match c.checked.uses[id] {
+                Use::Nothing => true,
+                Use::Local => local_is_writable(c, tree, name),
+                Use::Global(role) => (role == Role::Varying and c.stage == Stage::Vertex) or role == Role::Output,
+                Use::Position => true,
+                _ => false,
+            };
+            if not allowed {
+                c.error(Code::Stage, at, f"`{name}` cannot be changed here");
+            }
+        }
+        _ => c.error(Code::Syntax, at, "nothing can be assigned to this"),
+    }
+}
+
+// Czy `id` to wybór składowych wektora, a nie pole struktury?
+fn is_vector_part(c : Checker, tree : Tree, id : ExprId) -> bool = match tree.expressions[id].kind {
+    ExprKind::Member(base, _) => types::size(c.checked.types[base]) > 1,
+    _ => false,
+};
+
+fn local_is_writable(mut c : Checker, tree : Tree, name : str) -> bool {
+    let local : Local = expressions::find_local(c, name) ?? { return true; };
+    c.checked.written.push(f"{tree.functions[c.function].name.text}/{name}");
+    not local.constant
+}
+
+fn returned(mut c : Checker, tree : Tree, value : ExprId?, at : At) -> unit {
+    let wanted : Type = check::known_type(tree, tree.functions[c.function].result.text) ?? Type::Invalid;
+    match value {
+        some(id) => if wanted == Type::Void {
+            c.error(Code::Type, tree.expr_at(id), "this function returns nothing");
+        } else {
+            expect(c, tree, id, wanted);
+        },
+        none => if wanted != Type::Void {
+            c.error(Code::Type, at, f"expected a value of type `{types::name(wanted)}`");
+        },
+    }
+}
+
+// Czy każda droga przez blok kończy się `return`?
+public fn always_returns(tree : Tree, id : BlockId) -> bool {
+    for statement in tree.blocks[id] {
+        let returns : bool = match tree.statements[statement].kind {
+            StmtKind::Return(_) => true,
+            StmtKind::Block(inner) => always_returns(tree, inner),
+            StmtKind::If(_, yes, no) => match no {
+                some(other) => always_returns(tree, yes) and always_returns(tree, other),
+                none => false,
+            },
+            _ => false,
+        };
+        if returns {
+            return true;
+        }
+    }
+    false
+}

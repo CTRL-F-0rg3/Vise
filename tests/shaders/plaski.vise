@@ -1,0 +1,14 @@
+#version vise 1
+
+uniform vec4 fill;
+
+in vec3 position;
+out vec4 frag;
+
+void vertex() {
+    vise_position = vec4(position, 1.0);
+}
+
+void fragment() {
+    frag = fill;
+}

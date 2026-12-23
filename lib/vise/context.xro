@@ -1,0 +1,230 @@
+// vise::context — obraz, na którym się rysuje, razem z całym stanem rysowania.
+//
+// Stan to zwykłe pola: `ctx.blend = Blend::Alpha;`. Nie ma stanu ukrytego poza kontekstem.
+
+use import vise::builtin::clamp_float;
+use import vise::color;
+use import vise::target::buffer;
+use import vise::target::buffer::Buffer;
+use import vise::target::gate;
+use import vise::target::gate::Screen;
+use import vise::vector::Vec4;
+
+extern fn malloc(size : usize) -> usize;
+extern fn free(pointer : usize) -> unit;
+
+const BYTES_PER_DEPTH : usize = 4;
+const FARTHEST : f32 = 1.0;
+
+public enum Blend {
+    // Nowy kolor zastępuje stary.
+    Off,
+    // Przezroczystość według alfy.
+    Alpha,
+    // Przezroczystość, gdy kolor jest już pomnożony przez alfę.
+    Premultiplied,
+    // Światło: kolory się dodają.
+    Add,
+}
+
+public enum Depth {
+    Off,
+    // Bliższy piksel zasłania dalszy.
+    Less,
+    // Sprawdza głębię, ale jej nie zapisuje: przezroczyste rzeczy na końcu sceny 3D.
+    ReadOnly,
+}
+
+public enum Cull {
+    Off,
+    // Bez trójkątów odwróconych tyłem (przód: wierzchołki przeciwnie do ruchu wskazówek zegara).
+    Back,
+}
+
+// Obszar w pikselach, koniec nie należy do obszaru.
+public struct Area {
+    public left   : usize,
+    public top    : usize,
+    public right  : usize,
+    public bottom : usize,
+}
+
+// Rozmiar obrazu dla shadera: `vise_resolution` i `pixels()`.
+public struct Frame {
+    public width  : f32,
+    public height : f32,
+}
+
+public struct Context {
+    public blend  : Blend,
+    public depth  : Depth,
+    public cull   : Cull,
+    pixels        : Buffer,
+    screen        : Screen?,
+    area          : Area,
+    // Głębia każdego piksela (f32); 0, dopóki nikt jej nie potrzebuje.
+    depth_address : usize,
+}
+
+impl Context {
+    public fn new(pixels : Buffer, screen : Screen?) -> Context = Context {
+        blend: Blend::Off,
+        depth: Depth::Off,
+        cull: Cull::Off,
+        pixels,
+        screen,
+        area: whole(pixels),
+        depth_address: 0,
+    };
+
+    public fn width(self) -> usize = self.pixels.width;
+
+    public fn height(self) -> usize = self.pixels.height;
+
+    public fn frame(self) -> Frame = Frame { width: self.pixels.width as f32, height: self.pixels.height as f32 };
+
+    // Piksele obrazu, np. dla `texture::over`.
+    public fn buffer(self) -> Buffer = self.pixels;
+
+    // Piksel spoza obrazu to 0.
+    public fn pixel(self, x : usize, y : usize) -> u32 {
+        if x >= self.pixels.width or y >= self.pixels.height {
+            return 0;
+        }
+        unsafe {
+            let all : *u32 = self.pixels.address as *u32;
+            all[y * self.pixels.stride + x]
+        }
+    }
+
+    // Rysowanie tylko w prostokącie; `clear` też go przestrzega.
+    public fn clip(mut self, x : usize, y : usize, width : usize, height : usize) -> unit {
+        let left : usize = smaller(x, self.pixels.width);
+        let top : usize = smaller(y, self.pixels.height);
+        self.area = Area {
+            left,
+            top,
+            right: left + smaller(width, self.pixels.width - left),
+            bottom: top + smaller(height, self.pixels.height - top),
+        };
+    }
+
+    public fn unclip(mut self) -> unit {
+        self.area = whole(self.pixels);
+    }
+
+    public fn visible(self) -> Area = self.area;
+
+    // Wypełnia obraz kolorem 0xAARRGGBB i zapomina głębię.
+    public fn clear(mut self, pixel : u32) -> unit {
+        for y in self.area.top..self.area.bottom {
+            unsafe {
+                let row : *u32 = self.row(y) as *u32;
+                for x in self.area.left..self.area.right {
+                    row[x] = pixel;
+                }
+            }
+        }
+        self.clear_depth();
+    }
+
+    // Pokazuje cały obraz; `false`, gdy ekranu już nie ma. Kontekst w pamięci nie ma czego pokazać.
+    public fn show(self) -> bool = self.show_area(0, 0, self.pixels.width, self.pixels.height);
+
+    // Pokazuje tylko zmieniony prostokąt.
+    public fn show_area(self, x : usize, y : usize, width : usize, height : usize) -> bool = match self.screen {
+        some(screen) => gate::show(screen, x, y, width, height),
+        none => true,
+    };
+
+    public fn close(mut self) -> unit {
+        match self.screen {
+            some(screen) => {
+                let mut closing : Screen = screen;
+                gate::close(closing);
+            }
+            none => buffer::close(self.pixels),
+        }
+        free(self.depth_address);
+        self.depth_address = 0;
+        self.screen = none;
+        self.pixels = Buffer { address: 0, width: 0, height: 0, stride: 0 };
+        self.area = whole(self.pixels);
+    }
+
+    // ---------- dla modułów z `visec` ----------
+
+    // Wołane przed rysowaniem. Bez pamięci na głębię rysuje się bez niej.
+    public fn prepare(mut self) -> unit {
+        if self.depth == Depth::Off or self.depth_address != 0 or self.pixels.width == 0 {
+            return;
+        }
+        self.depth_address = malloc(self.pixels.width * self.pixels.height * BYTES_PER_DEPTH);
+        let drawn : Area = self.area;
+        self.area = whole(self.pixels);
+        self.clear_depth();
+        self.area = drawn;
+    }
+
+    // Czy piksel zasłania coś narysowanego bliżej?
+    public inline fn hidden(self, x : usize, y : usize, depth : f32) -> bool {
+        if self.depth == Depth::Off or self.depth_address == 0 {
+            return false;
+        }
+        unsafe {
+            let all : *f32 = self.depth_address as *f32;
+            not (depth < all[y * self.pixels.width + x])
+        }
+    }
+
+    public inline fn write(self, x : usize, y : usize, depth : f32, source : Vec4) -> unit {
+        let address : usize = self.row(y) + x * buffer::BYTES_PER_PIXEL;
+        let alpha : f32 = clamp_float(source.w, 0.0, 1.0);
+        match self.blend {
+            Blend::Off => color::store(address, source),
+            Blend::Alpha => mix_into(address, source, alpha, 1.0 - alpha),
+            Blend::Premultiplied => mix_into(address, source, 1.0, 1.0 - alpha),
+            Blend::Add => mix_into(address, source, alpha, 1.0),
+        }
+        unsafe {
+            if self.depth == Depth::Less and self.depth_address != 0 {
+                let all : *f32 = self.depth_address as *f32;
+                all[y * self.pixels.width + x] = depth;
+            }
+        }
+    }
+
+    inline fn row(self, y : usize) -> usize = self.pixels.address + y * self.pixels.stride * buffer::BYTES_PER_PIXEL;
+
+    fn clear_depth(self) -> unit {
+        if self.depth_address == 0 {
+            return;
+        }
+        unsafe {
+            let all : *f32 = self.depth_address as *f32;
+            for y in self.area.top..self.area.bottom {
+                for x in self.area.left..self.area.right {
+                    all[y * self.pixels.width + x] = FARTHEST;
+                }
+            }
+        }
+    }
+}
+
+// Alfa wyniku zawsze liczy się tak samo: ile z obrazu zasłania nowy kolor i to, co było pod nim.
+inline fn mix_into(address : usize, source : Vec4, new_part : f32, old_part : f32) -> unit {
+    unsafe {
+        let pixel : *u32 = address as *u32;
+        let old : Vec4 = color::unpack(pixel[0]);
+        color::store(address, Vec4 {
+            x: source.x * new_part + old.x * old_part,
+            y: source.y * new_part + old.y * old_part,
+            z: source.z * new_part + old.z * old_part,
+            w: source.w + old.w * old_part,
+        });
+    }
+}
+
+fn whole(pixels : Buffer) -> Area = Area { left: 0, top: 0, right: pixels.width, bottom: pixels.height };
+
+fn smaller(a : usize, b : usize) -> usize = if a < b { a } else { b };

@@ -1,0 +1,174 @@
+// Instrukcje Vise jako instrukcje xore.
+
+use crate::check;
+use crate::check::Checked;
+use crate::generate::expressions;
+use crate::generate::writer::Writer;
+use crate::names;
+use crate::syntax::{BlockId, ExprId, ExprKind, StmtId, StmtKind, Tree};
+use crate::types;
+use crate::types::Type;
+
+// Co jest potrzebne w każdej instrukcji funkcji.
+struct Place {
+    // Wynik `vertex()` i `fragment()`; pusty w funkcjach pomocniczych.
+    result  : str,
+    returns : Type,
+}
+
+public fn body(mut w : Writer, tree : Tree, checked : Checked, function : usize, result : str) -> unit {
+    let returns : Type = check::known_type(tree, tree.functions[function].result.text) ?? Type::Void;
+    let block_id : BlockId = tree.functions[function].body;
+    block(w, tree, checked, Place { result, returns }, block_id);
+    if result != "" and not ends_with_return(tree, block_id) {
+        w.line(result);
+    }
+}
+
+public fn ends_with_return(tree : Tree, id : BlockId) -> bool {
+    let count : usize = tree.blocks[id].len();
+    if count == 0 {
+        return false;
+    }
+    match tree.statements[tree.blocks[id][count - 1]].kind {
+        StmtKind::Return(_) | StmtKind::Discard => true,
+        _ => false,
+    }
+}
+
+fn block(mut w : Writer, tree : Tree, checked : Checked, place : Place, id : BlockId) -> unit {
+    for statement in tree.blocks[id] {
+        write_statement(w, tree, checked, place, statement);
+    }
+}
+
+fn write_statement(mut w : Writer, tree : Tree, checked : Checked, place : Place, id : StmtId) -> unit {
+    match tree.statements[id].kind {
+        StmtKind::Declare(ty_name, name, value, _) => {
+            let ty : Type = check::known_type(tree, ty_name.text) ?? Type::Invalid;
+            let text : str = match value {
+                some(given) => expressions::converted(tree, checked, given, ty),
+                none => expressions::zero(tree, ty),
+            };
+            w.line(f"let mut {names::local(name.text)} : {types::xore_name(ty)} = {text};");
+        }
+        StmtKind::Assign(target, operator, value) => assign(w, tree, checked, target, operator, value),
+        StmtKind::Expr(value) => w.line(f"{expressions::text(tree, checked, value)};"),
+        StmtKind::If(condition, yes, no) => {
+            w.open(f"if {expressions::text(tree, checked, condition)} \{");
+            block(w, tree, checked, place, yes);
+            match no {
+                some(other) => {
+                    w.next("} else {");
+                    block(w, tree, checked, place, other);
+                }
+                none => {}
+            }
+            w.close("}");
+        }
+        StmtKind::Loop(first, condition, step, inside) => loop(w, tree, checked, place, first, condition, step, inside),
+        StmtKind::Block(inner) => {
+            w.open("{");
+            block(w, tree, checked, place, inner);
+            w.close("}");
+        }
+        StmtKind::Return(value) => match value {
+            some(given) => w.line(f"return {expressions::converted(tree, checked, given, place.returns)};"),
+            none => w.line(if place.result == "" { "return;" } else { f"return {place.result};" }),
+        },
+        StmtKind::Break => w.line("break;"),
+        StmtKind::Continue => w.line("continue;"),
+        StmtKind::Discard => w.line("return none;"),
+    }
+}
+
+// `for` z krokiem na końcu. Gdy w środku jest `continue`, krok musi się wykonać także po nim,
+// więc przechodzi na początek następnego obrotu.
+fn loop(mut w : Writer, tree : Tree, checked : Checked, place : Place, first : StmtId?, condition : ExprId?, step : StmtId?, inside : BlockId) -> unit {
+    let test : str = match condition {
+        some(id) => expressions::text(tree, checked, id),
+        none => "true",
+    };
+    if first == none and step == none {
+        w.open(f"while {test} \{");
+        block(w, tree, checked, place, inside);
+        w.close("}");
+        return;
+    }
+    w.open("{");
+    optional(w, tree, checked, place, first);
+    if step != none and has_continue(tree, inside) {
+        w.line("let mut vise_started : bool = false;");
+        w.open("while true {");
+        w.open("if vise_started {");
+        optional(w, tree, checked, place, step);
+        w.close("}");
+        w.line("vise_started = true;");
+        w.open(f"if not ({test}) \{");
+        w.line("break;");
+        w.close("}");
+        w.open("{");
+        block(w, tree, checked, place, inside);
+        w.close("}");
+    } else {
+        w.open(f"while {test} \{");
+        w.open("{");
+        block(w, tree, checked, place, inside);
+        w.close("}");
+        optional(w, tree, checked, place, step);
+    }
+    w.close("}");
+    w.close("}");
+}
+
+fn optional(mut w : Writer, tree : Tree, checked : Checked, place : Place, id : StmtId?) -> unit {
+    match id {
+        some(statement) => write_statement(w, tree, checked, place, statement),
+        none => {}
+    }
+}
+
+fn has_continue(tree : Tree, id : BlockId) -> bool {
+    for statement in tree.blocks[id] {
+        let found : bool = match tree.statements[statement].kind {
+            StmtKind::Continue => true,
+            StmtKind::Block(inner) => has_continue(tree, inner),
+            StmtKind::If(_, yes, no) => has_continue(tree, yes) or match no {
+                some(other) => has_continue(tree, other),
+                none => false,
+            },
+            _ => false,
+        };
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
+fn assign(mut w : Writer, tree : Tree, checked : Checked, target : ExprId, operator : str, value : ExprId) -> unit {
+    let ty : Type = checked.types[target];
+    let new_value : str = if operator == "" {
+        expressions::converted(tree, checked, value, ty)
+    } else {
+        expressions::arithmetic(tree, checked, operator, target, value)
+    };
+    match tree.expressions[target].kind {
+        ExprKind::Member(base, member) => {
+            let parts : [usize] = types::components(member.text, types::size(checked.types[base])) ?? [];
+            if parts.len() > 1 {
+                // Najpierw cała nowa wartość, bo może zależeć od starych składowych.
+                w.open("{");
+                w.line(f"let vise_new : {types::xore_name(ty)} = {new_value};");
+                let place : str = expressions::text(tree, checked, base);
+                for index in 0..parts.len() {
+                    w.line(f"{place}.{types::component_name(parts[index])} = vise_new.{types::component_name(index)};");
+                }
+                w.close("}");
+                return;
+            }
+        }
+        _ => {}
+    }
+    w.line(f"{expressions::text(tree, checked, target)} = {new_value};");
+}

@@ -1,0 +1,7 @@
+// expect: V0500 `v` cannot be changed here
+#version vise 1
+varying float v;
+out vec4 frag;
+void vertex() {  }
+void fragment() { v = 1.0; }
+

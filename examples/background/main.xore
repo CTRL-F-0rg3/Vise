@@ -1,0 +1,34 @@
+// Gradient na całym ekranie: najmniejszy program z Vise.
+
+use import vise;
+use import vise::context::Context;
+use import vise::vector::{vec2, vec4};
+use import workshop_gate::gate;
+use import workshop_gate::gate::Gate;
+use import workshop_gate::settings;
+use import kosix::proc;
+use crate::shaders::tlo;
+use crate::shaders::tlo::{Tlo, Vertex};
+
+const SHOWN_FOR : u64 = 3000000000;
+
+fn main() -> unit ! str {
+    let mut error : str = "";
+    let screen : Gate = gate::open(settings::load(error) ?? { fail error; }, error) ?? { fail error; };
+    let mut ctx : Context = vise::open(screen);
+
+    let mut shader : Tlo = tlo::shader();
+    shader.top = vec4(0.12, 0.12, 0.18, 1.0);
+    shader.bottom = vec4(0.55, 0.36, 0.96, 1.0);
+
+    let corners : [Vertex] = [
+        Vertex { position: vec2(-1.0, 1.0), uv: vec2(0.0, 0.0) },
+        Vertex { position: vec2(1.0, 1.0), uv: vec2(1.0, 0.0) },
+        Vertex { position: vec2(1.0, -1.0), uv: vec2(1.0, 1.0) },
+        Vertex { position: vec2(-1.0, -1.0), uv: vec2(0.0, 1.0) },
+    ];
+    shader.draw_indexed(ctx, corners, [0, 1, 2, 0, 2, 3]);
+    ctx.show();
+    proc::sleep_ns(SHOWN_FOR);
+    ctx.close();
+}

@@ -1,0 +1,7 @@
+// expect: V0500 `f` calls itself
+#version vise 1
+float f(float x) { return f(x); }
+out vec4 frag;
+void vertex() {  }
+void fragment() { frag = vec4(f(1.0)); }
+

@@ -1,0 +1,259 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Vise",
+  "scopeName": "source.vise",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#directives"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#members"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.vise",
+          "begin": "//",
+          "end": "$",
+          "patterns": [
+            {
+              "include": "#todo"
+            }
+          ]
+        },
+        {
+          "name": "comment.block.vise",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "include": "#todo"
+            }
+          ]
+        }
+      ]
+    },
+    "todo": {
+      "name": "keyword.other.todo.vise",
+      "match": "\\b(TODO|FIXME|XXX|NOTE)\\b"
+    },
+    "directives": {
+      "patterns": [
+        {
+          "match": "(#version)\\s+(vise)\\s+(\\d+)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.directive.vise"
+            },
+            "2": {
+              "name": "entity.name.tag.vise"
+            },
+            "3": {
+              "name": "constant.numeric.integer.vise"
+            }
+          }
+        },
+        {
+          "match": "(#include)\\s*(\"[^\"]*\"|<[^>]*>)?",
+          "captures": {
+            "1": {
+              "name": "keyword.control.directive.include.vise"
+            },
+            "2": {
+              "name": "string.quoted.include.vise"
+            }
+          }
+        },
+        {
+          "name": "invalid.illegal.directive.vise",
+          "match": "#\\w+"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.vise",
+          "match": "(\\b\\d+\\.\\d*|\\.\\d+)([eE][+-]?\\d+)?[fF]?|\\b\\d+([eE][+-]?\\d+[fF]?|[fF])\\b"
+        },
+        {
+          "name": "constant.numeric.integer.vise",
+          "match": "\\b\\d+\\b"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(void)\\s+(vertex|fragment)(?=\\s*\\()",
+          "captures": {
+            "1": {
+              "name": "support.type.vise"
+            },
+            "2": {
+              "name": "entity.name.function.stage.vise keyword.other.stage.vise"
+            }
+          }
+        },
+        {
+          "match": "\\b(void|bool|int|float|vec2|vec3|vec4|mat2|mat3|mat4|sampler2D|[A-Z]\\w*)\\s+([A-Za-z_]\\w*)(?=\\s*\\()",
+          "captures": {
+            "1": {
+              "name": "support.type.vise"
+            },
+            "2": {
+              "name": "entity.name.function.vise"
+            }
+          }
+        },
+        {
+          "match": "\\b(struct)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.struct.vise"
+            },
+            "2": {
+              "name": "entity.name.type.struct.vise"
+            }
+          }
+        },
+        {
+          "match": "\\b(uniform|varying|in|out)\\s+([A-Za-z_]\\w*)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.vise"
+            },
+            "2": {
+              "name": "support.type.vise"
+            },
+            "3": {
+              "name": "variable.other.global.vise"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.vise",
+          "match": "\\b(if|else|for|while|break|continue|return)\\b"
+        },
+        {
+          "name": "keyword.control.discard.vise",
+          "match": "\\bdiscard\\b"
+        },
+        {
+          "name": "storage.modifier.vise",
+          "match": "\\b(uniform|varying|in|out|const)\\b"
+        },
+        {
+          "name": "constant.language.boolean.vise",
+          "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "variable.language.vise",
+          "match": "\\b(vise_position|vise_resolution|vise_frag_coord)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.vise",
+          "match": "\\b(void|bool|int|float|vec2|vec3|vec4|mat2|mat3|mat4|sampler2D)\\b"
+        },
+        {
+          "name": "entity.name.type.vise",
+          "match": "\\b[A-Z]\\w*[a-z]\\w*\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.vise",
+          "match": "\\b(sin|cos|tan|asin|acos|atan|radians|degrees|exp|exp2|log|log2|sqrt|inversesqrt|sign|floor|ceil|round|fract|abs|mod|pow|step|min|max|clamp|mix|smoothstep|length|distance|dot|normalize|reflect|refract|cross|transpose|inverse|texture|textureSize|pixels)(?=\\s*\\()"
+        },
+        {
+          "name": "support.function.ui.vise",
+          "match": "\\b(rounded_box|circle|coverage|border|shadow|over|fade)(?=\\s*\\()"
+        }
+      ]
+    },
+    "calls": {
+      "name": "entity.name.function.call.vise",
+      "match": "\\b[A-Za-z_]\\w*(?=\\s*\\()"
+    },
+    "members": {
+      "patterns": [
+        {
+          "match": "(\\.)([xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4})\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.vise"
+            },
+            "2": {
+              "name": "variable.other.property.swizzle.vise"
+            }
+          }
+        },
+        {
+          "match": "(\\.)([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.vise"
+            },
+            "2": {
+              "name": "variable.other.property.vise"
+            }
+          }
+        }
+      ]
+    },
+    "constants": {
+      "name": "constant.other.vise",
+      "match": "\\b[A-Z][A-Z0-9_]*\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.vise",
+      "match": "\\+\\+|--|[-+*/%=!<>]=|&&|\\|\\||\\^\\^|[-+*/%=<>!?:]"
+    },
+    "punctuation": {
+      "name": "punctuation.separator.vise",
+      "match": "[;,]"
+    }
+  }
+}

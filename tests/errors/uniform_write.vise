@@ -1,0 +1,7 @@
+// expect: V0500 `top` cannot be changed here
+#version vise 1
+uniform vec4 top;
+out vec4 frag;
+void vertex() {  }
+void fragment() { top = vec4(1); }
+

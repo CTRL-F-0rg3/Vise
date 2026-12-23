@@ -1,1 +1,4 @@
 build/
+# Moduły z visec: powstają z plików .vise przy każdym budowaniu.
+**/shaders/*.xro
+__pycache__/

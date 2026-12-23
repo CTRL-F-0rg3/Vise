@@ -1,0 +1,18 @@
+#version vise 1
+
+uniform vec4 top;
+uniform vec4 bottom;
+
+in vec2 position;
+in vec2 uv;
+varying vec2 v_uv;
+out vec4 frag;
+
+void vertex() {
+    v_uv = uv;
+    vise_position = vec4(position, 0.0, 1.0);
+}
+
+void fragment() {
+    frag = mix(top, bottom, v_uv.y);
+}

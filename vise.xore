@@ -1,17 +1,146 @@
+// visec — kompilator języka Vise: `tlo.vise` → `tlo.xro`.
+//
+// Etapy: tekst → `lexer` → `parser` → `check` → `generate` → plik xore.
+
+use import std::env;
+use import std::fs;
+use crate::check;
+use crate::check::Checked;
+use crate::generate;
 use crate::lexer;
+use crate::lexer::Token;
+use crate::names;
 use crate::parser;
-use crate::bytecode;
-use crate::exec;
-use crate::surface;
-use crate::draw;
+use crate::source;
+use crate::source::Report;
+use crate::syntax::Tree;
+
+extern fn exit(code : i32) -> unit;
+extern fn fopen(path : usize, mode : str) -> usize;
+extern fn fwrite(bytes : str, size : usize, count : usize, file : usize) -> usize;
+extern fn fclose(file : usize) -> i32;
+extern fn free(pointer : usize) -> unit;
+extern fn xore_c_string(text : str, length : usize) -> usize;
+
+const VERSION : str = "0.1.0";
+const MODULE_EXTENSION : str = ".xro";
+const USAGE : str = "usage: visec [--check] <file.vise...>\n\n  file.vise   writes the xore module file.xro next to it\n  --check     only look for errors\n  -o <path>   where to write the module (one input file)\n  --version   print the version";
+
+struct Options {
+    files      : [str],
+    output     : str,
+    check_only : bool,
+}
 
 fn main() -> unit {
-    let tokens: usize = lexer::tokenize_count("vise");
-    let macros: usize = parser::parse_macro_count(tokens);
-    let op: u8 = bytecode::emit_noop_opcode();
-    let status: i32 = exec::run_bytecode(op);
-    let surf: u64 = surface::create_surface_handle(1280, 720);
-    let col: u32 = draw::clear_color_u32(0x1e1e2eff);
+    let options : Options = read_options();
+    let mut failed : bool = false;
+    for file in options.files {
+        let ok : bool = compile(file, options);
+        failed = failed or not ok;
+    }
+    if failed {
+        exit(1);
+    }
+}
 
-    print(f"Vise LG ready | macros={macros} status={status} surf={surf} col={col}");
+fn read_options() -> Options {
+    let mut options : Options = Options { files: [], output: "", check_only: false };
+    let mut index : usize = 1;
+    while index < env::arg_count() {
+        let argument : str = env::arg(index);
+        match argument {
+            "--check" => options.check_only = true,
+            "--version" => {
+                print(f"visec {VERSION} (vise {lexer::LANGUAGE_VERSION})");
+                exit(0);
+            }
+            "-h" | "--help" => {
+                print(USAGE);
+                exit(0);
+            }
+            "-o" => {
+                index += 1;
+                options.output = env::arg(index);
+                if options.output == "" {
+                    stop("`-o` needs a path");
+                }
+            }
+            _ => {
+                if argument.len() == 0 or argument[0] == '-' as u8 {
+                    stop(f"unknown option `{argument}`");
+                }
+                options.files.push(argument);
+            }
+        }
+        index += 1;
+    }
+    if options.files.len() == 0 {
+        stop("no input files; see `visec --help`");
+    }
+    if options.output != "" and options.files.len() > 1 {
+        stop("`-o` works with one input file");
+    }
+    options
+}
+
+fn stop(message : str) -> unit {
+    source::error(message);
+    exit(2);
+}
+
+fn compile(file : str, options : Options) -> bool {
+    if not source::ends_with(file, source::EXTENSION) {
+        source::error(f"`{file}` is not a `{source::EXTENSION}` file");
+        return false;
+    }
+    let base : str = file[0..file.len() - source::EXTENSION.len()];
+    let shader_type : str = names::shader_type(source::file_name(base)) ?? {
+        source::error(f"`{file}`: the name must work as a xore module: small letters, digits and `_`");
+        return false;
+    };
+    let text : str = fs::read_file(file) catch {
+        source::error(f"cannot read `{file}`");
+        return false;
+    };
+    let mut report : Report = source::empty_report();
+    let tokens : [Token] = lexer::tokens(file, text, report);
+    if report.failed() {
+        report.print();
+        return false;
+    }
+    let tree : Tree = parser::parse(tokens, report);
+    if report.failed() {
+        report.print();
+        return false;
+    }
+    let checked : Checked = check::check(tree, shader_type, report);
+    if report.failed() {
+        report.print();
+        return false;
+    }
+    if options.check_only {
+        return true;
+    }
+    let output : str = if options.output == "" { f"{base}{MODULE_EXTENSION}" } else { options.output };
+    if not write_lines(output, generate::generate(tree, checked, source::file_name(file), shader_type)) {
+        source::error(f"cannot write `{output}`");
+        return false;
+    }
+    true
+}
+
+fn write_lines(path : str, lines : [str]) -> bool {
+    let c_path : usize = xore_c_string(path, path.len());
+    let file : usize = fopen(c_path, "wb");
+    free(c_path);
+    if file == 0 {
+        return false;
+    }
+    let mut ok : bool = true;
+    for line in lines {
+        let ended : str = f"{line}\n";
+        ok = fwrite(ended, 1, ended.len(), file) == ended.len() and ok;
+    }
+    fclose(file) == 0 and ok
 }

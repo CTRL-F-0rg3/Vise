@@ -1,0 +1,257 @@
+// vise::raster — trójkąt z `vise_position` na wiersze pikseli.
+//
+// Wierzchołki są przyciągane do siatki 1/256 piksela, a krawędzie liczone na liczbach całkowitych.
+// Dzięki temu dwa trójkąty ze wspólną krawędzią nie mają szpary i nie malują żadnego piksela
+// dwa razy (ważne przy przezroczystości). Moduły z `visec` używają tego pliku w ten sposób:
+//
+//     triangle(a, b, c) → row(y) → at(x) → wagi do `blend_vec2`...
+
+use import vise::context::{Area, Context, Cull, Frame};
+use import vise::vector::{Vec2, Vec3, Vec4};
+
+const GRID : i64 = 256;
+const HALF : i64 = 128;
+// O ile ekranów trójkąt może wystawać na boki, zanim trzeba go przyciąć.
+const GUARD : f32 = 8.0;
+
+// ---------- przycinanie do widocznej przestrzeni ----------
+
+public const PLANES : usize = 6;
+
+// Odległość punktu od ściany; ujemna, gdy punkt jest za nią.
+public fn plane_distance(p : Vec4, plane : usize) -> f32 = match plane {
+    0 => p.w + p.z,
+    1 => p.w - p.z,
+    2 => GUARD * p.w + p.x,
+    3 => GUARD * p.w - p.x,
+    4 => GUARD * p.w + p.y,
+    _ => GUARD * p.w - p.y,
+};
+
+public fn is_inside(p : Vec4) -> bool {
+    for plane in 0..PLANES {
+        if not (plane_distance(p, plane) >= 0.0) {
+            return false;
+        }
+    }
+    p.w > 0.0
+}
+
+// Miejsce przecięcia ze ścianą na odcinku od `inside` (0.0) do `outside` (1.0).
+public fn cut(inside : f32, outside : f32) -> f32 = inside / (inside - outside);
+
+// ---------- trójkąt ----------
+
+// Wierzchołek na ekranie.
+struct Corner {
+    x         : i64,
+    y         : i64,
+    depth     : f32,
+    inverse_w : f32,
+}
+
+fn corner(p : Vec4, frame : Frame) -> Corner {
+    let inverse_w : f32 = 1.0 / p.w;
+    Corner {
+        x: snap((p.x * inverse_w * 0.5 + 0.5) * frame.width),
+        y: snap((0.5 - p.y * inverse_w * 0.5) * frame.height),
+        depth: p.z * inverse_w * 0.5 + 0.5,
+        inverse_w,
+    }
+}
+
+// Najbliższy punkt siatki (`as` obcina w stronę zera, stąd przesunięcie do liczb dodatnich).
+fn snap(value : f32) -> i64 {
+    let shift : i64 = 1 << 40;
+    (value as f64 * GRID as f64 + 0.5 + shift as f64) as i64 - shift
+}
+
+// Krawędź: wartość `at_zero + step_x * x + step_y * y` jest nieujemna po stronie trójkąta.
+struct Edge {
+    at_zero : i64,
+    step_x  : i64,
+    step_y  : i64,
+    // 1, gdy piksel dokładnie na krawędzi należy do sąsiedniego trójkąta.
+    bias    : i64,
+}
+
+fn edge(from : Corner, to : Corner) -> Edge {
+    let dx : i64 = to.x - from.x;
+    let dy : i64 = to.y - from.y;
+    let is_top_or_left : bool = dy < 0 or (dy == 0 and dx > 0);
+    Edge {
+        at_zero: dx * (HALF - from.y) - dy * (HALF - from.x),
+        step_x: -dy * GRID,
+        step_y: dx * GRID,
+        bias: if is_top_or_left { 0 } else { 1 },
+    }
+}
+
+public struct Triangle {
+    public first_row : usize,
+    public end_row   : usize,
+    left             : i64,
+    right            : i64,
+    // Krawędzie naprzeciw wierzchołków a, b, c.
+    edge_a           : Edge,
+    edge_b           : Edge,
+    edge_c           : Edge,
+    inverse_area     : f64,
+    a                : Corner,
+    b                : Corner,
+    c                : Corner,
+}
+
+// `none`, gdy nie ma czego rysować: trójkąt jest poza obrazem, pusty albo odwrócony tyłem.
+public fn triangle(ctx : Context, position_a : Vec4, position_b : Vec4, position_c : Vec4) -> Triangle? {
+    let frame : Frame = ctx.frame();
+    let a : Corner = corner(position_a, frame);
+    let b : Corner = corner(position_b, frame);
+    let c : Corner = corner(position_c, frame);
+    let area : i64 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    // Na ekranie y rośnie w dół, więc przód ma pole ujemne.
+    if area == 0 or (area > 0 and ctx.cull == Cull::Back) {
+        return none;
+    }
+    let visible : Area = ctx.visible();
+    let left : i64 = larger(smallest(a.x, b.x, c.x) / GRID, visible.left as i64);
+    let right : i64 = smaller(largest(a.x, b.x, c.x) / GRID + 1, visible.right as i64);
+    let top : i64 = larger(smallest(a.y, b.y, c.y) / GRID, visible.top as i64);
+    let bottom : i64 = smaller(largest(a.y, b.y, c.y) / GRID + 1, visible.bottom as i64);
+    if left >= right or top >= bottom {
+        return none;
+    }
+    let turned : bool = area < 0;
+    some(Triangle {
+        first_row: top as usize,
+        end_row: bottom as usize,
+        left,
+        right,
+        edge_a: if turned { edge(c, b) } else { edge(b, c) },
+        edge_b: if turned { edge(a, c) } else { edge(c, a) },
+        edge_c: if turned { edge(b, a) } else { edge(a, b) },
+        inverse_area: 1.0 / (if turned { -area } else { area }) as f64,
+        a,
+        b,
+        c,
+    })
+}
+
+// ---------- wiersz i piksel ----------
+
+public struct Row {
+    public start : usize,
+    public end   : usize,
+    weight_b     : f32,
+    weight_c     : f32,
+    step_b       : f32,
+    step_c       : f32,
+}
+
+struct Span {
+    start : i64,
+    end   : i64,
+}
+
+impl Triangle {
+    // Piksele wiersza, które leżą w trójkącie: od `start` do `end` (bez końca).
+    public fn row(self, y : usize) -> Row {
+        let line : i64 = y as i64;
+        let mut span : Span = Span { start: self.left, end: self.right };
+        span = narrow(span, self.edge_a, line);
+        span = narrow(span, self.edge_b, line);
+        span = narrow(span, self.edge_c, line);
+        if span.start >= span.end {
+            return Row { start: 0, end: 0, weight_b: 0.0, weight_c: 0.0, step_b: 0.0, step_c: 0.0 };
+        }
+        Row {
+            start: span.start as usize,
+            end: span.end as usize,
+            weight_b: (value(self.edge_b, span.start, line) as f64 * self.inverse_area) as f32,
+            weight_c: (value(self.edge_c, span.start, line) as f64 * self.inverse_area) as f32,
+            step_b: (self.edge_b.step_x as f64 * self.inverse_area) as f32,
+            step_c: (self.edge_c.step_x as f64 * self.inverse_area) as f32,
+        }
+    }
+
+    // Wagi piksela; `b` i `c` uwzględniają perspektywę.
+    public inline fn at(self, row : Row, x : usize) -> Weights {
+        let distance : f32 = (x - row.start) as i32 as f32;
+        let b : f32 = row.weight_b + row.step_b * distance;
+        let c : f32 = row.weight_c + row.step_c * distance;
+        let inverse_w : f32 = self.a.inverse_w + b * (self.b.inverse_w - self.a.inverse_w) + c * (self.c.inverse_w - self.a.inverse_w);
+        let w : f32 = 1.0 / inverse_w;
+        Weights {
+            b: b * self.b.inverse_w * w,
+            c: c * self.c.inverse_w * w,
+            depth: self.a.depth + b * (self.b.depth - self.a.depth) + c * (self.c.depth - self.a.depth),
+            inverse_w,
+        }
+    }
+}
+
+inline fn value(side : Edge, x : i64, y : i64) -> i64 = side.at_zero + side.step_x * x + side.step_y * y;
+
+// Zostawia te x, dla których `value - bias >= 0`.
+inline fn narrow(span : Span, side : Edge, y : i64) -> Span {
+    let rest : i64 = value(side, 0, y) - side.bias;
+    if side.step_x > 0 {
+        return Span { start: larger(span.start, -floor_div(rest, side.step_x)), end: span.end };
+    }
+    if side.step_x < 0 {
+        return Span { start: span.start, end: smaller(span.end, floor_div(rest, -side.step_x) + 1) };
+    }
+    if rest >= 0 { span } else { Span { start: 0, end: 0 } }
+}
+
+inline fn floor_div(a : i64, b : i64) -> i64 = if a >= 0 { a / b } else { -((b - 1 - a) / b) };
+
+// ---------- wartości `varying` w pikselu ----------
+
+public struct Weights {
+    public b         : f32,
+    public c         : f32,
+    public depth     : f32,
+    public inverse_w : f32,
+}
+
+public inline fn blend_float(a : f32, b : f32, c : f32, at : Weights) -> f32 = a + (b - a) * at.b + (c - a) * at.c;
+
+public inline fn blend_vec2(a : Vec2, b : Vec2, c : Vec2, at : Weights) -> Vec2 = Vec2 {
+    x: blend_float(a.x, b.x, c.x, at),
+    y: blend_float(a.y, b.y, c.y, at),
+};
+
+public inline fn blend_vec3(a : Vec3, b : Vec3, c : Vec3, at : Weights) -> Vec3 = Vec3 {
+    x: blend_float(a.x, b.x, c.x, at),
+    y: blend_float(a.y, b.y, c.y, at),
+    z: blend_float(a.z, b.z, c.z, at),
+};
+
+public inline fn blend_vec4(a : Vec4, b : Vec4, c : Vec4, at : Weights) -> Vec4 = Vec4 {
+    x: blend_float(a.x, b.x, c.x, at),
+    y: blend_float(a.y, b.y, c.y, at),
+    z: blend_float(a.z, b.z, c.z, at),
+    w: blend_float(a.w, b.w, c.w, at),
+};
+
+// `vise_frag_coord`: środek piksela liczony od lewego górnego rogu, głębia i 1/w.
+public inline fn frag_coord(x : usize, y : usize, at : Weights) -> Vec4 = Vec4 {
+    x: x as i32 as f32 + 0.5,
+    y: y as i32 as f32 + 0.5,
+    z: at.depth,
+    w: at.inverse_w,
+};
+
+// `pixels(point)`: piksel (y w dół) na współrzędne obrazu.
+public inline fn pixels(point : Vec2, frame : Frame) -> Vec4 = Vec4 {
+    x: point.x / frame.width * 2.0 - 1.0,
+    y: 1.0 - point.y / frame.height * 2.0,
+    z: 0.0,
+    w: 1.0,
+};
+
+inline fn smaller(a : i64, b : i64) -> i64 = if a < b { a } else { b };
+inline fn larger(a : i64, b : i64) -> i64 = if a > b { a } else { b };
+fn smallest(a : i64, b : i64, c : i64) -> i64 = smaller(smaller(a, b), c);
+fn largest(a : i64, b : i64, c : i64) -> i64 = larger(larger(a, b), c);

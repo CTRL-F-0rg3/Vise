@@ -1,0 +1,2 @@
+// expect: V0100 a file must start with its language version
+out vec4 frag;

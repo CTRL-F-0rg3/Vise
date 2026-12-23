@@ -1,0 +1,7 @@
+// expect: V0100 this comment is never closed
+#version vise 1
+
+out vec4 frag;
+void vertex() {  }
+void fragment() {  }
+/* ...

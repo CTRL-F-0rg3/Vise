@@ -1,0 +1,7 @@
+// expect: V0300 `type` is a word in xore
+#version vise 1
+uniform int type;
+out vec4 frag;
+void vertex() {  }
+void fragment() {  }
+

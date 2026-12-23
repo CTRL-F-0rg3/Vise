@@ -1,0 +1,79 @@
+// Obracający się sześcian: macierze, tekstura i bufor głębi.
+
+use import vise;
+use import vise::context::{Context, Cull, Depth};
+use import vise::texture;
+use import vise::texture::{Filter, Texture};
+use import vise::transform;
+use import vise::vector::{Mat4, Vec3, mul_mat4, vec2, vec3};
+use import vise::builtin::cross_vec3;
+use import workshop_gate::gate;
+use import workshop_gate::gate::Gate;
+use import workshop_gate::settings;
+use import kosix::proc;
+use crate::shaders::szescian;
+use crate::shaders::szescian::{Szescian, Vertex};
+
+const FRAMES : i32 = 240;
+const FRAME_NS : u64 = 16666667;
+const TURN_PER_FRAME : f32 = 0.02;
+
+fn main() -> unit ! str {
+    let mut error : str = "";
+    let screen : Gate = gate::open(settings::load(error) ?? { fail error; }, error) ?? { fail error; };
+    let mut ctx : Context = vise::open(screen);
+    ctx.depth = Depth::Less;
+    ctx.cull = Cull::Back;
+
+    let mut skin : Texture = texture::from_pixels(2, 2, [0xFFF5A3C7, 0xFF8B5CF6, 0xFF8B5CF6, 0xFFF5A3C7]) ?? { fail "brak pamięci"; };
+    skin.filter = Filter::Nearest;
+    let mut shader : Szescian = szescian::shader();
+    shader.skin = skin;
+    shader.camera = mul_mat4(
+        transform::perspective(0.9, ctx.width() as f32 / ctx.height() as f32, 0.1, 20.0),
+        transform::look_at(vec3(0.0, 1.6, 4.0), vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)),
+    );
+    let faces : [Vertex] = cube();
+
+    let start : u64 = proc::now_ns();
+    for frame in 0..FRAMES {
+        shader.model = transform::turn_y(frame as f32 * TURN_PER_FRAME);
+        ctx.clear(0xFF1E1E2E);
+        shader.draw(ctx, faces);
+        ctx.show();
+        proc::sleep_ns(FRAME_NS);
+    }
+    print(f"klatek na sekundę: {FRAMES as u64 * 1000000000 / (proc::now_ns() - start)}");
+    skin.close();
+    ctx.close();
+}
+
+// Sześć ścian; `side` i `up` leżą na ścianie, a `cross(side, up)` patrzy na zewnątrz.
+fn cube() -> [Vertex] {
+    let mut faces : [Vertex] = [];
+    add_face(faces, vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+    add_face(faces, vec3(-1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+    add_face(faces, vec3(0.0, 0.0, -1.0), vec3(0.0, 1.0, 0.0));
+    add_face(faces, vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0));
+    add_face(faces, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, -1.0));
+    add_face(faces, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0));
+    faces
+}
+
+fn add_face(mut faces : [Vertex], side : Vec3, up : Vec3) -> unit {
+    let normal : Vec3 = cross_vec3(side, up);
+    let corners : [f32; 12] = [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0];
+    for index in 0..6 as usize {
+        let u : f32 = corners[index * 2];
+        let v : f32 = corners[index * 2 + 1];
+        faces.push(Vertex {
+            position: vec3(
+                normal.x + side.x * u + up.x * v,
+                normal.y + side.y * u + up.y * v,
+                normal.z + side.z * u + up.z * v,
+            ),
+            normal,
+            uv: vec2(u * 0.5 + 0.5, 0.5 - v * 0.5),
+        });
+    }
+}

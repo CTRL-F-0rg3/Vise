@@ -1,0 +1,25 @@
+// vise — rysowanie shaderami z plików `.vise`.
+//
+//   vise::open(screen)           kontekst na ekranie workshop-gate
+//   vise::open_buffer(w, h)      kontekst w pamięci: okno, obrazek, test
+//   vise::context                Context i stan rysowania: Blend, Depth, Cull
+//   vise::vector                 vec2..vec4, mat2..mat4
+//   vise::texture                obrazy dla `sampler2D`
+//   vise::builtin                funkcje wbudowane języka
+//   vise::raster                 trójkąty na piksele (dla kodu z `visec`)
+//
+// Shader `tlo.vise` zamienia na moduł xore kompilator `visec`.
+
+use import vise::context::Context;
+use import vise::target::buffer;
+use import vise::target::gate;
+use import vise::target::gate::Screen;
+
+public const VERSION : str = "0.1.0";
+
+public fn open(screen : Screen) -> Context = Context::new(gate::pixels(screen), some(screen));
+
+// Czarny, przezroczysty obraz; `none`, gdy brakuje pamięci. Pamięć oddaje `ctx.close()`.
+public fn open_buffer(width : usize, height : usize) -> Context? {
+    some(Context::new(buffer::create(width, height) ?? { return none; }, none))
+}

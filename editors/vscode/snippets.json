@@ -1,0 +1,43 @@
+{
+  "Shader": {
+    "prefix": "shader",
+    "description": "A whole Vise shader",
+    "body": [
+      "#version vise 1",
+      "",
+      "uniform vec4 ${1:tint} = vec4(1.0);",
+      "",
+      "in vec2 position;",
+      "in vec2 uv;",
+      "varying vec2 v_uv;",
+      "out vec4 frag;",
+      "",
+      "void vertex() {",
+      "    v_uv = uv;",
+      "    vise_position = pixels(position);",
+      "}",
+      "",
+      "void fragment() {",
+      "    frag = ${1:tint};$0",
+      "}"
+    ]
+  },
+  "Function": {
+    "prefix": "fn",
+    "description": "A helper function",
+    "body": [
+      "${1:float} ${2:name}(${3:vec2 point}) {",
+      "    return ${0:0.0};",
+      "}"
+    ]
+  },
+  "Loop": {
+    "prefix": "for",
+    "description": "A counting loop",
+    "body": [
+      "for (int ${1:i} = 0; ${1:i} < ${2:4}; ${1:i}++) {",
+      "    $0",
+      "}"
+    ]
+  }
+}

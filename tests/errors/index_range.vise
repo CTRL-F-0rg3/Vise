@@ -1,0 +1,7 @@
+// expect: V0400 `vec4` has only 4 elements
+#version vise 1
+
+out vec4 frag;
+void vertex() {  }
+void fragment() { frag[4] = 1.0; }
+

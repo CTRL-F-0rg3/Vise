@@ -1,3 +1,420 @@
-public fn parse_macro_count(token_count: usize) -> usize {
-    token_count
+// Tokeny na drzewo programu. Pierwszy błąd kończy czytanie: opis trafia do `Report`, a funkcje
+// kończą się przez `fail STOP`, które `?` przekazuje aż do `parse`.
+
+use crate::lexer::{Kind, Token};
+use crate::source;
+use crate::source::{At, Code, Report};
+use crate::syntax;
+use crate::syntax::{BlockId, ExprId, ExprKind, Field, Function, Global, Name, Role, StmtId, StmtKind, Struct, Tree};
+
+const STOP : bool = true;
+
+struct Parser {
+    tokens   : [Token],
+    position : usize,
+    tree     : Tree,
+    report   : Report,
+}
+
+public fn parse(own tokens : [Token], mut report : Report) -> Tree {
+    let mut p : Parser = Parser { tokens, position: 0, tree: syntax::empty_tree(), report: source::empty_report() };
+    while p.token().kind != Kind::End {
+        let mut stopped : bool = false;
+        item(p) catch {
+            stopped = true;
+        };
+        if stopped {
+            break;
+        }
+    }
+    for problem in p.report.problems {
+        report.problems.push(problem);
+    }
+    p.tree.clone()
+}
+
+impl Parser {
+    fn token(self) -> Token = self.tokens[self.position];
+
+    fn ahead(self, count : usize) -> Token {
+        let index : usize = self.position + count;
+        self.tokens[if index < self.tokens.len() { index } else { self.tokens.len() - 1 }]
+    }
+
+    fn next(mut self) -> Token {
+        let token : Token = self.tokens[self.position];
+        if token.kind != Kind::End {
+            self.position += 1;
+        }
+        token
+    }
+
+    // Czy bieżący token to to słowo albo ten symbol?
+    fn sees(self, text : str) -> bool = self.token().text == text and self.token().kind != Kind::End;
+
+    fn eat(mut self, text : str) -> bool {
+        if self.sees(text) {
+            self.position += 1;
+            return true;
+        }
+        false
+    }
+
+    // Miejsce od tokenu `start` do ostatniego przeczytanego.
+    fn since(self, start : At) -> At {
+        source::join(start, self.tokens[if self.position > 0 { self.position - 1 } else { 0 }].at)
+    }
+
+    fn expect(mut self, text : str) -> unit ! bool {
+        if self.eat(text) {
+            return;
+        }
+        self.unexpected(f"`{text}`");
+        fail STOP;
+    }
+
+    fn name(mut self, what : str) -> Name ! bool {
+        let token : Token = self.token();
+        if token.kind != Kind::Name {
+            self.unexpected(what);
+            fail STOP;
+        }
+        self.position += 1;
+        Name { text: token.text, at: token.at }
+    }
+
+    fn unexpected(mut self, wanted : str) -> unit {
+        let token : Token = self.token();
+        let found : str = if token.kind == Kind::End { token.text } else { f"`{token.text}`" };
+        self.report.add(Code::Syntax, token.at, f"expected {wanted}, found {found}");
+    }
+}
+
+// ---------- najwyższy poziom ----------
+
+fn item(mut p : Parser) -> unit ! bool = match p.token().text {
+    "uniform" => global(p, Role::Uniform)?,
+    "in" => global(p, Role::Attribute)?,
+    "varying" => global(p, Role::Varying)?,
+    "out" => global(p, Role::Output)?,
+    "const" => global(p, Role::Constant)?,
+    "struct" => structure(p)?,
+    _ => function(p)?,
+};
+
+// `rola typ nazwa [= wartość] {, nazwa [= wartość]};`
+fn global(mut p : Parser, role : Role) -> unit ! bool {
+    p.next();
+    let ty : Name = p.name("a type")?;
+    while true {
+        let name : Name = p.name("a name")?;
+        let value : ExprId? = initial(p)?;
+        p.tree.globals.push(Global { role, ty, name, value });
+        if not p.eat(",") {
+            break;
+        }
+    }
+    p.expect(";")?;
+}
+
+// Opcjonalne `= wartość`.
+fn initial(mut p : Parser) -> ExprId? ! bool {
+    if not p.eat("=") {
+        return none;
+    }
+    some(expression(p)?)
+}
+
+fn structure(mut p : Parser) -> unit ! bool {
+    p.next();
+    let name : Name = p.name("a struct name")?;
+    let mut fields : [Field] = [];
+    p.expect("{")?;
+    while not p.eat("}") {
+        let ty : Name = p.name("a field type")?;
+        while true {
+            fields.push(Field { ty, name: p.name("a field name")? });
+            if not p.eat(",") {
+                break;
+            }
+        }
+        p.expect(";")?;
+    }
+    p.tree.structs.push(Struct { name, fields });
+    p.expect(";")?;
+}
+
+fn function(mut p : Parser) -> unit ! bool {
+    let result : Name = p.name("a declaration")?;
+    let name : Name = p.name("a function name")?;
+    if not p.sees("(") {
+        p.report.add(Code::Syntax, name.at, "a variable outside of functions needs a role", "write `uniform`, `in`, `varying`, `out` or `const` before the type");
+        fail STOP;
+    }
+    p.next();
+    let mut parameters : [Field] = [];
+    if p.sees("void") and p.ahead(1).text == ")" {
+        p.next();
+    }
+    while not p.eat(")") {
+        if parameters.len() > 0 {
+            p.expect(",")?;
+        }
+        if p.sees("out") or p.sees("inout") {
+            p.report.add(Code::Syntax, p.token().at, "`out` and `inout` parameters are not supported", "return the value; use a struct to return more of them");
+            fail STOP;
+        }
+        p.eat("const");
+        p.eat("in");
+        let ty : Name = p.name("a parameter type")?;
+        parameters.push(Field { ty, name: p.name("a parameter name")? });
+    }
+    let body : BlockId = block(p)?;
+    p.tree.functions.push(Function { result, name, parameters, body });
+}
+
+// ---------- instrukcje ----------
+
+fn block(mut p : Parser) -> BlockId ! bool {
+    p.expect("{")?;
+    let mut statements : [StmtId] = [];
+    while not p.eat("}") {
+        if p.token().kind == Kind::End {
+            p.unexpected("`}`");
+            fail STOP;
+        }
+        statement(p, statements)?;
+    }
+    p.tree.add_block(statements)
+}
+
+// Ciało `if` i pętli: blok albo jedna instrukcja.
+fn body(mut p : Parser) -> BlockId ! bool {
+    if p.sees("{") {
+        return block(p)?;
+    }
+    let mut statements : [StmtId] = [];
+    statement(p, statements)?;
+    p.tree.add_block(statements)
+}
+
+fn statement(mut p : Parser, mut into : [StmtId]) -> unit ! bool {
+    let start : At = p.token().at;
+    let kind : StmtKind = match p.token().text {
+        ";" => {
+            p.next();
+            return;
+        }
+        "{" => StmtKind::Block(block(p)?),
+        "if" => conditional(p)?,
+        "for" => for_loop(p)?,
+        "while" => while_loop(p)?,
+        "return" => {
+            p.next();
+            let value : ExprId? = if p.sees(";") { none } else { some(expression(p)?) };
+            p.expect(";")?;
+            StmtKind::Return(value)
+        }
+        "break" => single(p, StmtKind::Break)?,
+        "continue" => single(p, StmtKind::Continue)?,
+        "discard" => single(p, StmtKind::Discard)?,
+        _ => {
+            simple(p, into)?;
+            p.expect(";")?;
+            return;
+        }
+    };
+    into.push(p.tree.add_stmt(kind, p.since(start)));
+}
+
+fn single(mut p : Parser, own kind : StmtKind) -> StmtKind ! bool {
+    p.next();
+    p.expect(";")?;
+    kind
+}
+
+fn conditional(mut p : Parser) -> StmtKind ! bool {
+    p.next();
+    p.expect("(")?;
+    let condition : ExprId = expression(p)?;
+    p.expect(")")?;
+    let yes : BlockId = body(p)?;
+    let no : BlockId? = if p.eat("else") { some(body(p)?) } else { none };
+    StmtKind::If(condition, yes, no)
+}
+
+fn for_loop(mut p : Parser) -> StmtKind ! bool {
+    p.next();
+    p.expect("(")?;
+    let first : StmtId? = if p.sees(";") { none } else { some(only_one(p)?) };
+    p.expect(";")?;
+    let condition : ExprId? = if p.sees(";") { none } else { some(expression(p)?) };
+    p.expect(";")?;
+    let step : StmtId? = if p.sees(")") { none } else { some(only_one(p)?) };
+    p.expect(")")?;
+    StmtKind::Loop(first, condition, step, body(p)?)
+}
+
+fn while_loop(mut p : Parser) -> StmtKind ! bool {
+    p.next();
+    p.expect("(")?;
+    let condition : ExprId = expression(p)?;
+    p.expect(")")?;
+    StmtKind::Loop(none, some(condition), none, body(p)?)
+}
+
+fn only_one(mut p : Parser) -> StmtId ! bool {
+    let start : At = p.token().at;
+    let mut found : [StmtId] = [];
+    simple(p, found)?;
+    if found.len() != 1 {
+        p.report.add(Code::Syntax, p.since(start), "only one variable can be declared here");
+        fail STOP;
+    }
+    found[0]
+}
+
+// Deklaracja, przypisanie, `x++` albo wywołanie funkcji, bez końcowego średnika.
+fn simple(mut p : Parser, mut into : [StmtId]) -> unit ! bool {
+    let start : At = p.token().at;
+    let constant : bool = p.eat("const");
+    if constant or (p.token().kind == Kind::Name and p.ahead(1).kind == Kind::Name) {
+        let ty : Name = p.name("a type")?;
+        while true {
+            let name : Name = p.name("a variable name")?;
+            let value : ExprId? = initial(p)?;
+            into.push(p.tree.add_stmt(StmtKind::Declare(ty, name, value, constant), p.since(start)));
+            if not p.eat(",") {
+                return;
+            }
+        }
+    }
+    // `++x` i `x++` to instrukcje, nie wyrażenia, więc znaczą to samo.
+    let before : bool = p.sees("++") or p.sees("--");
+    let mut sign : str = if before { p.next().text } else { "" };
+    let target : ExprId = if before { postfix(p)? } else { expression(p)? };
+    if not before and (p.sees("++") or p.sees("--")) {
+        sign = p.next().text;
+    }
+    if sign != "" {
+        let one : ExprId = p.tree.add_expr(ExprKind::Int("1"), p.since(start));
+        into.push(p.tree.add_stmt(StmtKind::Assign(target, sign[0..1], one), p.since(start)));
+        return;
+    }
+    let operator : str = p.token().text;
+    let kind : StmtKind = match operator {
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" => {
+            p.next();
+            StmtKind::Assign(target, operator[0..operator.len() - 1], expression(p)?)
+        }
+        _ => StmtKind::Expr(target),
+    };
+    into.push(p.tree.add_stmt(kind, p.since(start)));
+}
+
+// ---------- wyrażenia ----------
+
+fn expression(mut p : Parser) -> ExprId ! bool {
+    let start : At = p.token().at;
+    let condition : ExprId = binary(p, 1)?;
+    if not p.eat("?") {
+        return condition;
+    }
+    let yes : ExprId = expression(p)?;
+    p.expect(":")?;
+    let no : ExprId = expression(p)?;
+    p.tree.add_expr(ExprKind::Choose(condition, yes, no), p.since(start))
+}
+
+// Siła wiązania operatora dwuargumentowego; 0 — to nie jest taki operator.
+fn strength(operator : str) -> usize = match operator {
+    "||" => 1,
+    "^^" => 2,
+    "&&" => 3,
+    "==" | "!=" => 4,
+    "<" | ">" | "<=" | ">=" => 5,
+    "+" | "-" => 6,
+    "*" | "/" | "%" => 7,
+    _ => 0,
+};
+
+fn binary(mut p : Parser, weakest : usize) -> ExprId ! bool {
+    let start : At = p.token().at;
+    let mut left : ExprId = unary(p)?;
+    while true {
+        let operator : str = p.token().text;
+        let power : usize = strength(operator);
+        if power < weakest {
+            break;
+        }
+        p.next();
+        let right : ExprId = binary(p, power + 1)?;
+        left = p.tree.add_expr(ExprKind::Binary(operator, left, right), p.since(start));
+    }
+    left
+}
+
+fn unary(mut p : Parser) -> ExprId ! bool {
+    let start : At = p.token().at;
+    if p.eat("+") {
+        return unary(p)?;
+    }
+    if p.sees("-") or p.sees("!") {
+        let operator : str = p.next().text;
+        let value : ExprId = unary(p)?;
+        return p.tree.add_expr(ExprKind::Unary(operator, value), p.since(start));
+    }
+    postfix(p)?
+}
+
+fn postfix(mut p : Parser) -> ExprId ! bool {
+    let start : At = p.token().at;
+    let mut value : ExprId = primary(p)?;
+    while true {
+        if p.eat(".") {
+            let member : Name = p.name("a field or components like `xyz`")?;
+            value = p.tree.add_expr(ExprKind::Member(value, member), p.since(start));
+        } elif p.eat("[") {
+            let index : ExprId = expression(p)?;
+            p.expect("]")?;
+            value = p.tree.add_expr(ExprKind::Index(value, index), p.since(start));
+        } else {
+            break;
+        }
+    }
+    value
+}
+
+fn primary(mut p : Parser) -> ExprId ! bool {
+    let token : Token = p.token();
+    let kind : ExprKind = match token.kind {
+        Kind::Int => ExprKind::Int(token.text),
+        Kind::Float => ExprKind::Float(token.text),
+        Kind::Name => match token.text {
+            "true" => ExprKind::Bool(true),
+            "false" => ExprKind::Bool(false),
+            _ => ExprKind::Name(token.text),
+        },
+        _ => {
+            if p.eat("(") {
+                let inner : ExprId = expression(p)?;
+                p.expect(")")?;
+                return inner;
+            }
+            p.unexpected("an expression");
+            fail STOP;
+        }
+    };
+    p.next();
+    if token.kind != Kind::Name or not p.eat("(") {
+        return p.tree.add_expr(kind, token.at);
+    }
+    let mut arguments : [ExprId] = [];
+    while not p.eat(")") {
+        if arguments.len() > 0 {
+            p.expect(",")?;
+        }
+        arguments.push(expression(p)?);
+    }
+    p.tree.add_expr(ExprKind::Call(Name { text: token.text, at: token.at }, arguments), p.since(token.at))
 }

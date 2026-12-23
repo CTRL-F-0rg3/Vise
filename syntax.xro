@@ -1,0 +1,131 @@
+// Drzewo programu. Wyrażenia, instrukcje i bloki leżą w listach w `Tree`, a w drzewie są ich
+// numery: `ExprId`, `StmtId`, `BlockId`.
+
+use crate::source::At;
+
+public type ExprId = usize;
+public type StmtId = usize;
+public type BlockId = usize;
+
+public struct Name {
+    public text : str,
+    public at   : At,
+}
+
+public struct Tree {
+    public expressions : [Expr],
+    public statements  : [Stmt],
+    public blocks      : [[StmtId]],
+    public globals     : [Global],
+    public structs     : [Struct],
+    public functions   : [Function],
+}
+
+public fn empty_tree() -> Tree = Tree { expressions: [], statements: [], blocks: [], globals: [], structs: [], functions: [] };
+
+// ---------- na najwyższym poziomie pliku ----------
+
+public enum Role {
+    // `uniform vec4 top;` — ustawia program, stałe dla całego rysowania
+    Uniform,
+    // `in vec2 position;` — dane wierzchołka
+    Attribute,
+    // `varying vec2 v_uv;` — z `vertex()` do `fragment()`
+    Varying,
+    // `out vec4 frag;` — kolor piksela
+    Output,
+    // `const float PI = 3.14;`
+    Constant,
+}
+
+public struct Global {
+    public role  : Role,
+    public ty    : Name,
+    public name  : Name,
+    public value : ExprId?,
+}
+
+// Pole struktury albo parametr funkcji.
+public struct Field {
+    public ty   : Name,
+    public name : Name,
+}
+
+public struct Struct {
+    public name   : Name,
+    public fields : [Field],
+}
+
+public struct Function {
+    public result     : Name,
+    public name       : Name,
+    public parameters : [Field],
+    public body       : BlockId,
+}
+
+// ---------- instrukcje ----------
+
+public struct Stmt {
+    public kind : StmtKind,
+    public at   : At,
+}
+
+public enum StmtKind {
+    // `float x = 1.0;`; `true`, gdy jest `const`
+    Declare(Name, Name, ExprId?, bool),
+    // `x += 1.0;`: cel, działanie (puste dla samego `=`), wartość
+    Assign(ExprId, str, ExprId),
+    Expr(ExprId),
+    If(ExprId, BlockId, BlockId?),
+    // `for (początek; warunek; krok)`; `while` to `for` z samym warunkiem
+    Loop(StmtId?, ExprId?, StmtId?, BlockId),
+    Block(BlockId),
+    Return(ExprId?),
+    Break,
+    Continue,
+    Discard,
+}
+
+// ---------- wyrażenia ----------
+
+public struct Expr {
+    public kind : ExprKind,
+    public at   : At,
+}
+
+public enum ExprKind {
+    Int(str),
+    Float(str),
+    Bool(bool),
+    Name(str),
+    // `-x`, `!x`
+    Unary(str, ExprId),
+    Binary(str, ExprId, ExprId),
+    // `warunek ? a : b`
+    Choose(ExprId, ExprId, ExprId),
+    // `mix(a, b, t)`, `vec4(1.0)`, `Light(...)`
+    Call(Name, [ExprId]),
+    // `v.xyz`, `light.color`
+    Member(ExprId, Name),
+    // `v[0]`, `m[1]`
+    Index(ExprId, ExprId),
+}
+
+impl Tree {
+    public fn add_expr(mut self, own kind : ExprKind, at : At) -> ExprId {
+        self.expressions.push(Expr { kind, at });
+        self.expressions.len() - 1
+    }
+
+    public fn add_stmt(mut self, own kind : StmtKind, at : At) -> StmtId {
+        self.statements.push(Stmt { kind, at });
+        self.statements.len() - 1
+    }
+
+    public fn add_block(mut self, own statements : [StmtId]) -> BlockId {
+        self.blocks.push(statements);
+        self.blocks.len() - 1
+    }
+
+    public fn expr_at(self, id : ExprId) -> At = self.expressions[id].at;
+}

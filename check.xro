@@ -1,0 +1,340 @@
+// Sprawdza program: nazwy, typy i to, czego wolno używać w `vertex()`, a czego w `fragment()`.
+//
+// Wynik (`Checked`) mówi generatorowi, jaki typ ma każde wyrażenie i co oznacza każda nazwa.
+// Wyrażenia są w `check/expressions.xro`, instrukcje w `check/statements.xro`.
+
+use crate::check::expressions;
+use crate::check::statements;
+use crate::names;
+use crate::source;
+use crate::source::{At, Code, Report};
+use crate::syntax::{ExprId, Field, Function, Global, Name, Role, Struct, Tree};
+use crate::types;
+use crate::types::Type;
+
+// Co oznacza nazwa albo wywołanie w wyrażeniu.
+public enum Use {
+    Nothing,
+    Local,
+    Global(Role),
+    // `vise_position`, `vise_resolution`, `vise_frag_coord`
+    Position,
+    Resolution,
+    FragCoord,
+    // `vec4(...)`, `Light(...)`
+    Construct,
+    // numer w `Tree.functions`
+    Function(usize),
+    Builtin,
+}
+
+public enum Stage {
+    Vertex,
+    Fragment,
+    // Funkcja pomocnicza, wołana z obu etapów.
+    Helper,
+    // Wartość stałej albo domyślna wartość `uniform`.
+    Constant,
+}
+
+public struct Local {
+    public name     : str,
+    public ty       : Type,
+    public constant : bool,
+}
+
+public struct FunctionCall {
+    public from : usize,
+    public to   : usize,
+}
+
+public struct Checked {
+    // Dla każdego wyrażenia z drzewa.
+    public types    : [Type],
+    public uses     : [Use],
+    // Funkcje pomocnicze, które są naprawdę wołane.
+    public reached  : [usize],
+    // Parametry, do których funkcja przypisuje: `funkcja/parametr`.
+    public written  : [str],
+    public vertex   : usize,
+    public fragment : usize,
+}
+
+public struct Checker {
+    public checked  : Checked,
+    public report   : Report,
+    public locals   : [Local],
+    public stage    : Stage,
+    // Numer sprawdzanej funkcji.
+    public function : usize,
+    // W ilu pętlach jesteśmy.
+    public loops    : usize,
+    public calls    : [FunctionCall],
+}
+
+impl Checker {
+    public fn error(mut self, code : Code, at : At, message : str, help : str = "") -> unit {
+        self.report.add(code, at, message, help);
+    }
+}
+
+public fn check(tree : Tree, shader_type : str, mut report : Report) -> Checked {
+    let checked : Checked = Checked { types: [], uses: [], reached: [], written: [], vertex: 0, fragment: 0 };
+    let mut c : Checker = Checker {
+        checked,
+        report: source::empty_report(),
+        locals: [],
+        stage: Stage::Constant,
+        function: 0,
+        loops: 0,
+        calls: [],
+    };
+    for _ in 0..tree.expressions.len() {
+        c.checked.types.push(Type::Invalid);
+        c.checked.uses.push(Use::Nothing);
+    }
+    structs(c, tree, shader_type);
+    globals(c, tree);
+    functions(c, tree);
+    for problem in c.report.problems {
+        report.problems.push(problem);
+    }
+    c.checked.clone()
+}
+
+// ---------- nazwy typów i zmiennych ----------
+
+public fn find_struct(tree : Tree, name : str) -> Struct? {
+    for candidate in tree.structs {
+        if candidate.name.text == name {
+            return some(Struct { name: candidate.name, fields: candidate.fields.clone() });
+        }
+    }
+    none
+}
+
+// Typ o tej nazwie, bez zgłaszania błędu.
+public fn known_type(tree : Tree, name : str) -> Type? = match types::builtin_type(name) {
+    some(ty) => some(ty),
+    none => match find_struct(tree, name) {
+        some(_) => some(Type::Struct(name)),
+        none => none,
+    },
+};
+
+public fn type_of(mut c : Checker, tree : Tree, name : Name) -> Type = match known_type(tree, name.text) {
+    some(ty) => ty,
+    none => {
+        c.error(Code::Name, name.at, f"unknown type `{name.text}`");
+        Type::Invalid
+    }
+};
+
+// Typ zmiennej: `void` nią nie jest, a `sampler2D` może być tylko w `uniform` i w parametrze.
+public fn value_type(mut c : Checker, tree : Tree, name : Name, samplers : bool) -> Type {
+    let ty : Type = type_of(c, tree, name);
+    if ty == Type::Void or (ty == Type::Sampler and not samplers) {
+        c.error(Code::Type, name.at, f"`{name.text}` cannot be used here");
+        return Type::Invalid;
+    }
+    ty
+}
+
+public fn check_name(mut c : Checker, name : Name) -> unit {
+    if names::is_vise_word(name.text) {
+        c.error(Code::Name, name.at, f"`{name.text}` is a word of the language");
+    } elif names::is_reserved(name.text) {
+        c.error(Code::Name, name.at, "names starting with `vise_` and `Vise` belong to the language");
+    }
+}
+
+// Nazwa, którą program w xore zobaczy jako pole.
+fn check_field_name(mut c : Checker, name : Name) -> unit {
+    check_name(c, name);
+    if names::is_xore_word(name.text) {
+        c.error(Code::Name, name.at, f"`{name.text}` is a word in xore, so programs could not use this field");
+    }
+}
+
+fn structs(mut c : Checker, tree : Tree, shader_type : str) -> unit {
+    for index in 0..tree.structs.len() {
+        let name : Name = tree.structs[index].name;
+        check_name(c, name);
+        if names::is_module_type(name.text) or name.text == shader_type or name.text[0] < 'A' as u8 or name.text[0] > 'Z' as u8 {
+            c.error(Code::Name, name.at, f"a struct cannot be named `{name.text}`", "choose another name, starting with a capital letter");
+        }
+        for earlier in 0..index {
+            if tree.structs[earlier].name.text == name.text {
+                c.error(Code::Name, name.at, f"`{name.text}` is defined twice");
+            }
+        }
+        let mut seen : [str] = [];
+        for field in tree.structs[index].fields {
+            check_field_name(c, field.name);
+            let ty : Type = value_type(c, tree, field.ty, false);
+            // Struktura może zawierać tylko wcześniejsze, więc nigdy nie zawiera siebie.
+            match ty {
+                Type::Struct(inner) => {
+                    let mut is_earlier : bool = false;
+                    for earlier in 0..index {
+                        is_earlier = is_earlier or tree.structs[earlier].name.text == inner;
+                    }
+                    if not is_earlier {
+                        c.error(Code::Type, field.ty.at, f"`{inner}` must be defined before `{name.text}`");
+                    }
+                }
+                _ => {}
+            }
+            if has(seen, field.name.text) {
+                c.error(Code::Name, field.name.at, f"field `{field.name.text}` is defined twice");
+            }
+            seen.push(field.name.text);
+        }
+    }
+}
+
+fn globals(mut c : Checker, tree : Tree) -> unit {
+    let mut seen : [str] = [];
+    let mut outputs : usize = 0;
+    for global in tree.globals {
+        let name : Name = global.name;
+        let ty : Type = value_type(c, tree, global.ty, global.role == Role::Uniform);
+        if global.role == Role::Constant or global.role == Role::Output { check_name(c, name); } else { check_field_name(c, name); }
+        if has(seen, name.text) {
+            c.error(Code::Name, name.at, f"`{name.text}` is defined twice");
+        }
+        seen.push(name.text);
+        match global.role {
+            Role::Attribute => if types::size(ty) == 0 and ty != Type::Invalid {
+                c.error(Code::Type, global.ty.at, f"vertex data cannot be `{global.ty.text}`", "use int, float or vec2..vec4");
+            },
+            Role::Varying => if (types::size(ty) == 0 or ty == Type::Int) and ty != Type::Invalid {
+                c.error(Code::Type, global.ty.at, f"a varying cannot be `{global.ty.text}`", "use float or vec2..vec4");
+            },
+            Role::Output => {
+                outputs += 1;
+                if ty != Type::Vec(4) or outputs > 1 {
+                    c.error(Code::Type, name.at, "a shader has exactly one output, of type `vec4`");
+                }
+            }
+            _ => {}
+        }
+        global_value(c, tree, global.role, global.value, name, ty);
+    }
+    if outputs == 0 {
+        c.error(Code::Stage, whole_file(), "the shader has no output color", "add `out vec4 frag;` and set it in `fragment()`");
+    }
+}
+
+fn global_value(mut c : Checker, tree : Tree, role : Role, value : ExprId?, name : Name, ty : Type) -> unit {
+    match value {
+        some(id) => {
+            if role != Role::Constant and role != Role::Uniform {
+                c.error(Code::Type, tree.expr_at(id), "only `uniform` and `const` can have a value here");
+                return;
+            }
+            let found : Type = expressions::expression(c, tree, id);
+            if not types::fits(found, ty) {
+                c.error(Code::Type, tree.expr_at(id), f"expected `{types::name(ty)}`, found `{types::name(found)}`");
+            }
+        }
+        none => if role == Role::Constant {
+            c.error(Code::Type, name.at, "a constant needs a value");
+        },
+    }
+}
+
+// Błąd całego programu pokazujemy na początku pliku.
+fn whole_file() -> At = At { file: 0, start: 0, end: 1 };
+
+// ---------- funkcje ----------
+
+fn functions(mut c : Checker, tree : Tree) -> unit {
+    c.checked.vertex = stage_function(c, tree, "vertex");
+    c.checked.fragment = stage_function(c, tree, "fragment");
+    for index in 0..tree.functions.len() {
+        let name : Name = tree.functions[index].name;
+        check_name(c, name);
+        for earlier in 0..index {
+            if tree.functions[earlier].name.text == name.text {
+                c.error(Code::Name, name.at, f"function `{name.text}` is defined twice");
+            }
+        }
+        if known_type(tree, name.text) != none {
+            c.error(Code::Name, name.at, f"`{name.text}` is already a type");
+        }
+        c.function = index;
+        c.loops = 0;
+        c.stage = match name.text {
+            "vertex" => Stage::Vertex,
+            "fragment" => Stage::Fragment,
+            _ => Stage::Helper,
+        };
+        c.locals = [];
+        for parameter in tree.functions[index].parameters {
+            check_name(c, parameter.name);
+            let ty : Type = value_type(c, tree, parameter.ty, true);
+            c.locals.push(Local { name: parameter.name.text, ty, constant: false });
+        }
+        let result : Type = type_of(c, tree, tree.functions[index].result);
+        statements::block(c, tree, tree.functions[index].body);
+        if result != Type::Void and not statements::always_returns(tree, tree.functions[index].body) {
+            c.error(Code::Type, name.at, f"`{name.text}` can end without returning a value");
+        }
+    }
+    let stages : [usize] = [c.checked.vertex, c.checked.fragment];
+    for stage in stages {
+        let mut path : [usize] = [];
+        reach(c, tree, stage, path);
+    }
+}
+
+fn stage_function(mut c : Checker, tree : Tree, name : str) -> usize {
+    for index in 0..tree.functions.len() {
+        if tree.functions[index].name.text == name {
+            if tree.functions[index].result.text != "void" or tree.functions[index].parameters.len() > 0 {
+                c.error(Code::Stage, tree.functions[index].name.at, f"this function must be `void {name}()`");
+            }
+            return index;
+        }
+    }
+    c.error(Code::Stage, whole_file(), f"the shader has no `void {name}()`");
+    tree.functions.len()
+}
+
+// Zbiera wołane funkcje w kolejności: najpierw te, z których inne korzystają.
+fn reach(mut c : Checker, tree : Tree, index : usize, mut path : [usize]) -> unit {
+    path.push(index);
+    let calls : [FunctionCall] = c.calls.clone();
+    for call in calls {
+        if call.from == index {
+            if has_number(path, call.to) {
+                let name : Name = tree.functions[call.to].name;
+                c.error(Code::Stage, name.at, f"`{name.text}` calls itself; shaders cannot use recursion");
+                c.calls = [];
+            } elif not has_number(c.checked.reached, call.to) {
+                reach(c, tree, call.to, path);
+                c.checked.reached.push(call.to);
+            }
+        }
+    }
+    path.pop();
+}
+
+public fn has(list : [str], wanted : str) -> bool {
+    for item in list {
+        if item == wanted {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_number(list : [usize], wanted : usize) -> bool {
+    for item in list {
+        if item == wanted {
+            return true;
+        }
+    }
+    false
+}

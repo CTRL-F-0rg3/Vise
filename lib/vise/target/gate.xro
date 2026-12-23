@@ -1,0 +1,20 @@
+// vise::target::gate — jedyne miejsce, które zna workshop-gate.
+
+use import vise::target::buffer::Buffer;
+use import workshop_gate::gate::Gate;
+use import workshop_gate::surface::{Rect, Surface};
+
+public type Screen = Gate;
+
+public fn pixels(screen : Screen) -> Buffer {
+    let surface : Surface = screen.surface();
+    Buffer { address: surface.address, width: surface.width, height: surface.height, stride: surface.stride }
+}
+
+public fn show(screen : Screen, x : usize, y : usize, width : usize, height : usize) -> bool {
+    screen.present(Rect { x, y, width, height })
+}
+
+public fn close(mut screen : Screen) -> unit {
+    screen.close();
+}

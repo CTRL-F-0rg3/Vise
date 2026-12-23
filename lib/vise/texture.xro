@@ -1,0 +1,126 @@
+// vise::texture — obraz dla `sampler2D`.
+//
+// `Texture` to uchwyt: kopia pokazuje te same piksele, więc jedna tekstura może być w wielu
+// shaderach naraz. Pamięć oddaje `close()`, gdy żaden shader już jej nie używa.
+// (0, 0) to lewy górny róg, (1, 1) — prawy dolny.
+
+use import vise::builtin::floor_float;
+use import vise::color;
+use import vise::target::buffer;
+use import vise::target::buffer::Buffer;
+use import vise::vector::{Vec2, Vec4, vec4};
+
+public enum Filter {
+    // Najbliższy piksel: ostre krawędzie.
+    Nearest,
+    // Średnia z czterech sąsiednich pikseli.
+    Linear,
+}
+
+public enum Wrap {
+    // Poza obrazem powtarza się jego brzeg.
+    Clamp,
+    // Obraz powtarza się w kółko.
+    Repeat,
+}
+
+public struct Texture {
+    pixels        : Buffer,
+    public filter : Filter,
+    public wrap   : Wrap,
+}
+
+// Tekstura bez obrazu: `texture()` daje z niej przezroczystą czerń.
+public fn empty() -> Texture = over(Buffer { address: 0, width: 0, height: 0, stride: 0 });
+
+// Tekstura nad pikselami, które należą do kogoś innego, np. do kontekstu z `open_buffer`.
+public fn over(pixels : Buffer) -> Texture = Texture { pixels, filter: Filter::Linear, wrap: Wrap::Clamp };
+
+public fn create(width : usize, height : usize) -> Texture? {
+    some(over(buffer::create(width, height) ?? { return none; }))
+}
+
+// Obraz z listy `width * height` pikseli 0xAARRGGBB; `none`, gdy lista ma inną długość.
+public fn from_pixels(width : usize, height : usize, pixels : [u32]) -> Texture? {
+    if pixels.len() != width * height {
+        return none;
+    }
+    let result : Texture = create(width, height) ?? { return none; };
+    for y in 0..height {
+        for x in 0..width {
+            result.set_pixel(x, y, pixels[y * width + x]);
+        }
+    }
+    some(result)
+}
+
+impl Texture {
+    public fn width(self) -> usize = self.pixels.width;
+
+    public fn height(self) -> usize = self.pixels.height;
+
+    public fn set_pixel(self, x : usize, y : usize, pixel : u32) -> unit {
+        if x >= self.pixels.width or y >= self.pixels.height {
+            return;
+        }
+        unsafe {
+            let all : *u32 = self.pixels.address as *u32;
+            all[y * self.pixels.stride + x] = pixel;
+        }
+    }
+
+    public fn close(mut self) -> unit {
+        buffer::close(self.pixels);
+        self.pixels = Buffer { address: 0, width: 0, height: 0, stride: 0 };
+    }
+
+    public fn size(self) -> Vec2 = Vec2 { x: self.pixels.width as f32, y: self.pixels.height as f32 };
+
+    public fn sample(self, uv : Vec2) -> Vec4 {
+        if self.pixels.width == 0 {
+            return vec4(0.0, 0.0, 0.0, 0.0);
+        }
+        let x : f32 = uv.x * self.pixels.width as f32;
+        let y : f32 = uv.y * self.pixels.height as f32;
+        match self.filter {
+            Filter::Nearest => self.texel(floor_float(x) as i32, floor_float(y) as i32),
+            Filter::Linear => self.smooth(x - 0.5, y - 0.5),
+        }
+    }
+
+    fn smooth(self, x : f32, y : f32) -> Vec4 {
+        let left : f32 = floor_float(x);
+        let top : f32 = floor_float(y);
+        let column : i32 = left as i32;
+        let row : i32 = top as i32;
+        let upper : Vec4 = between(self.texel(column, row), self.texel(next(column), row), x - left);
+        let lower : Vec4 = between(self.texel(column, next(row)), self.texel(next(column), next(row)), x - left);
+        between(upper, lower, y - top)
+    }
+
+    inline fn texel(self, x : i32, y : i32) -> Vec4 {
+        let column : usize = place(self.wrap, x, self.pixels.width as i32);
+        let row : usize = place(self.wrap, y, self.pixels.height as i32);
+        unsafe {
+            let all : *u32 = self.pixels.address as *u32;
+            color::unpack(all[row * self.pixels.stride + column])
+        }
+    }
+}
+
+inline fn next(index : i32) -> i32 = if index == 2147483647 { index } else { index + 1 };
+
+inline fn place(wrap : Wrap, index : i32, count : i32) -> usize = match wrap {
+    Wrap::Clamp => (if index < 0 { 0 } elif index >= count { count - 1 } else { index }) as usize,
+    Wrap::Repeat => {
+        let rest : i32 = index % count;
+        (if rest < 0 { rest + count } else { rest }) as usize
+    }
+};
+
+inline fn between(a : Vec4, b : Vec4, t : f32) -> Vec4 = Vec4 {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + (b.z - a.z) * t,
+    w: a.w + (b.w - a.w) * t,
+};

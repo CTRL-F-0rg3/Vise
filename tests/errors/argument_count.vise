@@ -1,0 +1,7 @@
+// expect: V0400 `f` takes 1 arguments, found 2
+#version vise 1
+float f(float x) { return x; }
+out vec4 frag;
+void vertex() {  }
+void fragment() { frag = vec4(f(1, 2)); }
+

@@ -1,0 +1,108 @@
+// vise::vector — wektory i macierze języka Vise.
+//
+// xore nie ma przeciążania operatorów, więc `a + b` z shadera to tutaj `add_vec4(a, b)`.
+// Macierze są zapisane kolumnami, jak w OpenGL: `m.c0` to pierwsza kolumna.
+
+public struct Vec2 { public x : f32, public y : f32 }
+public struct Vec3 { public x : f32, public y : f32, public z : f32 }
+public struct Vec4 { public x : f32, public y : f32, public z : f32, public w : f32 }
+
+public struct Mat2 { public c0 : Vec2, public c1 : Vec2 }
+public struct Mat3 { public c0 : Vec3, public c1 : Vec3, public c2 : Vec3 }
+public struct Mat4 { public c0 : Vec4, public c1 : Vec4, public c2 : Vec4, public c3 : Vec4 }
+
+// ---------- tworzenie ----------
+
+public inline fn vec2(x : f32, y : f32) -> Vec2 = Vec2 { x, y };
+public inline fn vec3(x : f32, y : f32, z : f32) -> Vec3 = Vec3 { x, y, z };
+public inline fn vec4(x : f32, y : f32, z : f32, w : f32) -> Vec4 = Vec4 { x, y, z, w };
+
+public inline fn splat_vec2(value : f32) -> Vec2 = Vec2 { x: value, y: value };
+public inline fn splat_vec3(value : f32) -> Vec3 = Vec3 { x: value, y: value, z: value };
+public inline fn splat_vec4(value : f32) -> Vec4 = Vec4 { x: value, y: value, z: value, w: value };
+
+public inline fn mat2(c0 : Vec2, c1 : Vec2) -> Mat2 = Mat2 { c0, c1 };
+public inline fn mat3(c0 : Vec3, c1 : Vec3, c2 : Vec3) -> Mat3 = Mat3 { c0, c1, c2 };
+public inline fn mat4(c0 : Vec4, c1 : Vec4, c2 : Vec4, c3 : Vec4) -> Mat4 = Mat4 { c0, c1, c2, c3 };
+
+// Macierz z `value` na przekątnej; `diagonal_mat4(1.0)` niczego nie zmienia.
+public fn diagonal_mat2(value : f32) -> Mat2 = Mat2 { c0: vec2(value, 0.0), c1: vec2(0.0, value) };
+public fn diagonal_mat3(value : f32) -> Mat3 = Mat3 { c0: vec3(value, 0.0, 0.0), c1: vec3(0.0, value, 0.0), c2: vec3(0.0, 0.0, value) };
+public fn diagonal_mat4(value : f32) -> Mat4 = Mat4 { c0: vec4(value, 0.0, 0.0, 0.0), c1: vec4(0.0, value, 0.0, 0.0), c2: vec4(0.0, 0.0, value, 0.0), c3: vec4(0.0, 0.0, 0.0, value) };
+
+// ---------- działania na wektorach ----------
+
+public inline fn add_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: a.x + b.x, y: a.y + b.y };
+public inline fn add_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z };
+public inline fn add_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w };
+
+public inline fn sub_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: a.x - b.x, y: a.y - b.y };
+public inline fn sub_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
+public inline fn sub_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z, w: a.w - b.w };
+
+public inline fn mul_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: a.x * b.x, y: a.y * b.y };
+public inline fn mul_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z };
+public inline fn mul_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z, w: a.w * b.w };
+
+public inline fn div_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: a.x / b.x, y: a.y / b.y };
+public inline fn div_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z };
+public inline fn div_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z, w: a.w / b.w };
+
+public inline fn neg_vec2(a : Vec2) -> Vec2 = Vec2 { x: -a.x, y: -a.y };
+public inline fn neg_vec3(a : Vec3) -> Vec3 = Vec3 { x: -a.x, y: -a.y, z: -a.z };
+public inline fn neg_vec4(a : Vec4) -> Vec4 = Vec4 { x: -a.x, y: -a.y, z: -a.z, w: -a.w };
+
+// ---------- działania na macierzach ----------
+
+public fn add_mat2(a : Mat2, b : Mat2) -> Mat2 = Mat2 { c0: add_vec2(a.c0, b.c0), c1: add_vec2(a.c1, b.c1) };
+public fn add_mat3(a : Mat3, b : Mat3) -> Mat3 = Mat3 { c0: add_vec3(a.c0, b.c0), c1: add_vec3(a.c1, b.c1), c2: add_vec3(a.c2, b.c2) };
+public fn add_mat4(a : Mat4, b : Mat4) -> Mat4 = Mat4 { c0: add_vec4(a.c0, b.c0), c1: add_vec4(a.c1, b.c1), c2: add_vec4(a.c2, b.c2), c3: add_vec4(a.c3, b.c3) };
+
+public fn sub_mat2(a : Mat2, b : Mat2) -> Mat2 = Mat2 { c0: sub_vec2(a.c0, b.c0), c1: sub_vec2(a.c1, b.c1) };
+public fn sub_mat3(a : Mat3, b : Mat3) -> Mat3 = Mat3 { c0: sub_vec3(a.c0, b.c0), c1: sub_vec3(a.c1, b.c1), c2: sub_vec3(a.c2, b.c2) };
+public fn sub_mat4(a : Mat4, b : Mat4) -> Mat4 = Mat4 { c0: sub_vec4(a.c0, b.c0), c1: sub_vec4(a.c1, b.c1), c2: sub_vec4(a.c2, b.c2), c3: sub_vec4(a.c3, b.c3) };
+
+// Mnożenie element po elemencie; zwykłe mnożenie macierzy to `mul_mat`.
+public fn mul_parts_mat2(a : Mat2, b : Mat2) -> Mat2 = Mat2 { c0: mul_vec2(a.c0, b.c0), c1: mul_vec2(a.c1, b.c1) };
+public fn mul_parts_mat3(a : Mat3, b : Mat3) -> Mat3 = Mat3 { c0: mul_vec3(a.c0, b.c0), c1: mul_vec3(a.c1, b.c1), c2: mul_vec3(a.c2, b.c2) };
+public fn mul_parts_mat4(a : Mat4, b : Mat4) -> Mat4 = Mat4 { c0: mul_vec4(a.c0, b.c0), c1: mul_vec4(a.c1, b.c1), c2: mul_vec4(a.c2, b.c2), c3: mul_vec4(a.c3, b.c3) };
+
+public fn div_mat2(a : Mat2, b : Mat2) -> Mat2 = Mat2 { c0: div_vec2(a.c0, b.c0), c1: div_vec2(a.c1, b.c1) };
+public fn div_mat3(a : Mat3, b : Mat3) -> Mat3 = Mat3 { c0: div_vec3(a.c0, b.c0), c1: div_vec3(a.c1, b.c1), c2: div_vec3(a.c2, b.c2) };
+public fn div_mat4(a : Mat4, b : Mat4) -> Mat4 = Mat4 { c0: div_vec4(a.c0, b.c0), c1: div_vec4(a.c1, b.c1), c2: div_vec4(a.c2, b.c2), c3: div_vec4(a.c3, b.c3) };
+
+// Macierz razy wektor (kolumna).
+public inline fn mul_mat2_vec2(m : Mat2, v : Vec2) -> Vec2 = Vec2 { x: m.c0.x * v.x + m.c1.x * v.y, y: m.c0.y * v.x + m.c1.y * v.y };
+public inline fn mul_mat3_vec3(m : Mat3, v : Vec3) -> Vec3 = Vec3 { x: m.c0.x * v.x + m.c1.x * v.y + m.c2.x * v.z, y: m.c0.y * v.x + m.c1.y * v.y + m.c2.y * v.z, z: m.c0.z * v.x + m.c1.z * v.y + m.c2.z * v.z };
+public inline fn mul_mat4_vec4(m : Mat4, v : Vec4) -> Vec4 = Vec4 { x: m.c0.x * v.x + m.c1.x * v.y + m.c2.x * v.z + m.c3.x * v.w, y: m.c0.y * v.x + m.c1.y * v.y + m.c2.y * v.z + m.c3.y * v.w, z: m.c0.z * v.x + m.c1.z * v.y + m.c2.z * v.z + m.c3.z * v.w, w: m.c0.w * v.x + m.c1.w * v.y + m.c2.w * v.z + m.c3.w * v.w };
+
+// Wektor (wiersz) razy macierz.
+public inline fn mul_vec2_mat2(v : Vec2, m : Mat2) -> Vec2 = Vec2 { x: v.x * m.c0.x + v.y * m.c0.y, y: v.x * m.c1.x + v.y * m.c1.y };
+public inline fn mul_vec3_mat3(v : Vec3, m : Mat3) -> Vec3 = Vec3 { x: v.x * m.c0.x + v.y * m.c0.y + v.z * m.c0.z, y: v.x * m.c1.x + v.y * m.c1.y + v.z * m.c1.z, z: v.x * m.c2.x + v.y * m.c2.y + v.z * m.c2.z };
+public inline fn mul_vec4_mat4(v : Vec4, m : Mat4) -> Vec4 = Vec4 { x: v.x * m.c0.x + v.y * m.c0.y + v.z * m.c0.z + v.w * m.c0.w, y: v.x * m.c1.x + v.y * m.c1.y + v.z * m.c1.z + v.w * m.c1.w, z: v.x * m.c2.x + v.y * m.c2.y + v.z * m.c2.z + v.w * m.c2.w, w: v.x * m.c3.x + v.y * m.c3.y + v.z * m.c3.z + v.w * m.c3.w };
+
+public fn mul_mat2(a : Mat2, b : Mat2) -> Mat2 = Mat2 { c0: mul_mat2_vec2(a, b.c0), c1: mul_mat2_vec2(a, b.c1) };
+public fn mul_mat3(a : Mat3, b : Mat3) -> Mat3 = Mat3 { c0: mul_mat3_vec3(a, b.c0), c1: mul_mat3_vec3(a, b.c1), c2: mul_mat3_vec3(a, b.c2) };
+public fn mul_mat4(a : Mat4, b : Mat4) -> Mat4 = Mat4 { c0: mul_mat4_vec4(a, b.c0), c1: mul_mat4_vec4(a, b.c1), c2: mul_mat4_vec4(a, b.c2), c3: mul_mat4_vec4(a, b.c3) };
+
+public fn splat_mat2(value : f32) -> Mat2 = Mat2 { c0: splat_vec2(value), c1: splat_vec2(value) };
+public fn splat_mat3(value : f32) -> Mat3 = Mat3 { c0: splat_vec3(value), c1: splat_vec3(value), c2: splat_vec3(value) };
+public fn splat_mat4(value : f32) -> Mat4 = Mat4 { c0: splat_vec4(value), c1: splat_vec4(value), c2: splat_vec4(value), c3: splat_vec4(value) };
+
+public fn neg_mat2(a : Mat2) -> Mat2 = Mat2 { c0: neg_vec2(a.c0), c1: neg_vec2(a.c1) };
+public fn neg_mat3(a : Mat3) -> Mat3 = Mat3 { c0: neg_vec3(a.c0), c1: neg_vec3(a.c1), c2: neg_vec3(a.c2) };
+public fn neg_mat4(a : Mat4) -> Mat4 = Mat4 { c0: neg_vec4(a.c0), c1: neg_vec4(a.c1), c2: neg_vec4(a.c2), c3: neg_vec4(a.c3) };
+
+// ---------- indeks liczony w czasie działania ----------
+
+// Indeks poza zakresem wybiera ostatni element, więc shader nie zatrzyma programu.
+public fn at_vec2(v : Vec2, index : i32) -> f32 = match index { 0 => v.x, _ => v.y };
+public fn at_vec3(v : Vec3, index : i32) -> f32 = match index { 0 => v.x, 1 => v.y, _ => v.z };
+public fn at_vec4(v : Vec4, index : i32) -> f32 = match index { 0 => v.x, 1 => v.y, 2 => v.z, _ => v.w };
+public fn at_mat2(m : Mat2, index : i32) -> Vec2 = match index { 0 => m.c0, _ => m.c1 };
+public fn at_mat3(m : Mat3, index : i32) -> Vec3 = match index { 0 => m.c0, 1 => m.c1, _ => m.c2 };
+public fn at_mat4(m : Mat4, index : i32) -> Vec4 = match index { 0 => m.c0, 1 => m.c1, 2 => m.c2, _ => m.c3 };
+
+// Dzielenie przez zero w shaderze daje 0 zamiast zatrzymania programu.
+public inline fn div_int(a : i32, b : i32) -> i32 = if b == 0 { 0 } elif b == -1 { -a } else { a / b };
+public inline fn rem_int(a : i32, b : i32) -> i32 = if b == 0 or b == -1 { 0 } else { a % b };

@@ -1,0 +1,7 @@
+// expect: V0300 `vec2` has no components `z`
+#version vise 1
+
+out vec4 frag;
+void vertex() {  }
+void fragment() { vec2 a; frag = vec4(a.z); }
+

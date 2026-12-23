@@ -1,0 +1,320 @@
+// vise::builtin — funkcje wbudowane języka Vise.
+//
+// Nazwa kończy się typem, na którym funkcja działa: `sin(v)` dla `vec3` to `sin_vec3(v)`.
+// Tabela nazw i argumentów dla kompilatora: `builtins.xro` w katalogu głównym repozytorium.
+
+use import vise::vector::{Vec2, Vec3, Vec4, Mat2, Mat3, Mat4, sub_vec2, sub_vec3, sub_vec4, splat_vec2, splat_vec3, splat_vec4, mul_vec2, mul_vec3, mul_vec4};
+
+extern fn sinf(x : f32) -> f32;
+extern fn cosf(x : f32) -> f32;
+extern fn tanf(x : f32) -> f32;
+extern fn asinf(x : f32) -> f32;
+extern fn acosf(x : f32) -> f32;
+extern fn atanf(x : f32) -> f32;
+extern fn atan2f(y : f32, x : f32) -> f32;
+extern fn powf(x : f32, y : f32) -> f32;
+extern fn expf(x : f32) -> f32;
+extern fn exp2f(x : f32) -> f32;
+extern fn logf(x : f32) -> f32;
+extern fn log2f(x : f32) -> f32;
+extern fn sqrtf(x : f32) -> f32;
+
+const RADIANS_PER_DEGREE : f32 = 0.017453292519943295;
+// Od tej wartości `f32` nie ma już części ułamkowej.
+const WHOLE_FROM : f32 = 8388608.0;
+
+// ---------- liczby ----------
+
+public inline fn sin_float(x : f32) -> f32 = sinf(x);
+public inline fn cos_float(x : f32) -> f32 = cosf(x);
+public inline fn tan_float(x : f32) -> f32 = tanf(x);
+public inline fn asin_float(x : f32) -> f32 = asinf(x);
+public inline fn acos_float(x : f32) -> f32 = acosf(x);
+public inline fn atan_float(x : f32) -> f32 = atanf(x);
+public inline fn exp_float(x : f32) -> f32 = expf(x);
+public inline fn exp2_float(x : f32) -> f32 = exp2f(x);
+public inline fn log_float(x : f32) -> f32 = logf(x);
+public inline fn log2_float(x : f32) -> f32 = log2f(x);
+public inline fn sqrt_float(x : f32) -> f32 = sqrtf(x);
+public inline fn inversesqrt_float(x : f32) -> f32 = 1.0 / sqrtf(x);
+public inline fn radians_float(x : f32) -> f32 = x * RADIANS_PER_DEGREE;
+public inline fn degrees_float(x : f32) -> f32 = x / RADIANS_PER_DEGREE;
+public inline fn abs_float(x : f32) -> f32 = if x < 0.0 { -x } else { x };
+public inline fn sign_float(x : f32) -> f32 = if x > 0.0 { 1.0 } elif x < 0.0 { -1.0 } else { 0.0 };
+public inline fn floor_float(x : f32) -> f32 {
+    if not (abs_float(x) < WHOLE_FROM) {
+        return x;
+    }
+    let whole : f32 = (x as i32) as f32;
+    if whole > x { whole - 1.0 } else { whole }
+}
+public inline fn ceil_float(x : f32) -> f32 = -floor_float(-x);
+public inline fn round_float(x : f32) -> f32 = floor_float(x + 0.5);
+public inline fn fract_float(x : f32) -> f32 = x - floor_float(x);
+
+public inline fn mod_float(a : f32, b : f32) -> f32 = a - b * floor_float(a / b);
+public inline fn min_float(a : f32, b : f32) -> f32 = if b < a { b } else { a };
+public inline fn max_float(a : f32, b : f32) -> f32 = if a < b { b } else { a };
+public inline fn pow_float(a : f32, b : f32) -> f32 = powf(a, b);
+public inline fn step_float(a : f32, b : f32) -> f32 = if b < a { 0.0 } else { 1.0 };
+public inline fn atan_yx_float(a : f32, b : f32) -> f32 = atan2f(a, b);
+
+public inline fn clamp_float(a : f32, b : f32, c : f32) -> f32 = min_float(max_float(a, b), c);
+public inline fn mix_float(a : f32, b : f32, c : f32) -> f32 = a + (b - a) * c;
+public inline fn smoothstep_float(a : f32, b : f32, c : f32) -> f32 {
+    let t : f32 = clamp_float((c - a) / (b - a), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+public inline fn abs_int(x : i32) -> i32 = if x < 0 { -x } else { x };
+public inline fn min_int(a : i32, b : i32) -> i32 = if b < a { b } else { a };
+public inline fn max_int(a : i32, b : i32) -> i32 = if a < b { b } else { a };
+public inline fn clamp_int(a : i32, b : i32, c : i32) -> i32 = min_int(max_int(a, b), c);
+
+// ---------- te same funkcje na każdej składowej wektora ----------
+
+public inline fn sin_vec2(x : Vec2) -> Vec2 = Vec2 { x: sin_float(x.x), y: sin_float(x.y) };
+public inline fn sin_vec3(x : Vec3) -> Vec3 = Vec3 { x: sin_float(x.x), y: sin_float(x.y), z: sin_float(x.z) };
+public inline fn sin_vec4(x : Vec4) -> Vec4 = Vec4 { x: sin_float(x.x), y: sin_float(x.y), z: sin_float(x.z), w: sin_float(x.w) };
+
+public inline fn cos_vec2(x : Vec2) -> Vec2 = Vec2 { x: cos_float(x.x), y: cos_float(x.y) };
+public inline fn cos_vec3(x : Vec3) -> Vec3 = Vec3 { x: cos_float(x.x), y: cos_float(x.y), z: cos_float(x.z) };
+public inline fn cos_vec4(x : Vec4) -> Vec4 = Vec4 { x: cos_float(x.x), y: cos_float(x.y), z: cos_float(x.z), w: cos_float(x.w) };
+
+public inline fn tan_vec2(x : Vec2) -> Vec2 = Vec2 { x: tan_float(x.x), y: tan_float(x.y) };
+public inline fn tan_vec3(x : Vec3) -> Vec3 = Vec3 { x: tan_float(x.x), y: tan_float(x.y), z: tan_float(x.z) };
+public inline fn tan_vec4(x : Vec4) -> Vec4 = Vec4 { x: tan_float(x.x), y: tan_float(x.y), z: tan_float(x.z), w: tan_float(x.w) };
+
+public inline fn asin_vec2(x : Vec2) -> Vec2 = Vec2 { x: asin_float(x.x), y: asin_float(x.y) };
+public inline fn asin_vec3(x : Vec3) -> Vec3 = Vec3 { x: asin_float(x.x), y: asin_float(x.y), z: asin_float(x.z) };
+public inline fn asin_vec4(x : Vec4) -> Vec4 = Vec4 { x: asin_float(x.x), y: asin_float(x.y), z: asin_float(x.z), w: asin_float(x.w) };
+
+public inline fn acos_vec2(x : Vec2) -> Vec2 = Vec2 { x: acos_float(x.x), y: acos_float(x.y) };
+public inline fn acos_vec3(x : Vec3) -> Vec3 = Vec3 { x: acos_float(x.x), y: acos_float(x.y), z: acos_float(x.z) };
+public inline fn acos_vec4(x : Vec4) -> Vec4 = Vec4 { x: acos_float(x.x), y: acos_float(x.y), z: acos_float(x.z), w: acos_float(x.w) };
+
+public inline fn atan_vec2(x : Vec2) -> Vec2 = Vec2 { x: atan_float(x.x), y: atan_float(x.y) };
+public inline fn atan_vec3(x : Vec3) -> Vec3 = Vec3 { x: atan_float(x.x), y: atan_float(x.y), z: atan_float(x.z) };
+public inline fn atan_vec4(x : Vec4) -> Vec4 = Vec4 { x: atan_float(x.x), y: atan_float(x.y), z: atan_float(x.z), w: atan_float(x.w) };
+
+public inline fn exp_vec2(x : Vec2) -> Vec2 = Vec2 { x: exp_float(x.x), y: exp_float(x.y) };
+public inline fn exp_vec3(x : Vec3) -> Vec3 = Vec3 { x: exp_float(x.x), y: exp_float(x.y), z: exp_float(x.z) };
+public inline fn exp_vec4(x : Vec4) -> Vec4 = Vec4 { x: exp_float(x.x), y: exp_float(x.y), z: exp_float(x.z), w: exp_float(x.w) };
+
+public inline fn exp2_vec2(x : Vec2) -> Vec2 = Vec2 { x: exp2_float(x.x), y: exp2_float(x.y) };
+public inline fn exp2_vec3(x : Vec3) -> Vec3 = Vec3 { x: exp2_float(x.x), y: exp2_float(x.y), z: exp2_float(x.z) };
+public inline fn exp2_vec4(x : Vec4) -> Vec4 = Vec4 { x: exp2_float(x.x), y: exp2_float(x.y), z: exp2_float(x.z), w: exp2_float(x.w) };
+
+public inline fn log_vec2(x : Vec2) -> Vec2 = Vec2 { x: log_float(x.x), y: log_float(x.y) };
+public inline fn log_vec3(x : Vec3) -> Vec3 = Vec3 { x: log_float(x.x), y: log_float(x.y), z: log_float(x.z) };
+public inline fn log_vec4(x : Vec4) -> Vec4 = Vec4 { x: log_float(x.x), y: log_float(x.y), z: log_float(x.z), w: log_float(x.w) };
+
+public inline fn log2_vec2(x : Vec2) -> Vec2 = Vec2 { x: log2_float(x.x), y: log2_float(x.y) };
+public inline fn log2_vec3(x : Vec3) -> Vec3 = Vec3 { x: log2_float(x.x), y: log2_float(x.y), z: log2_float(x.z) };
+public inline fn log2_vec4(x : Vec4) -> Vec4 = Vec4 { x: log2_float(x.x), y: log2_float(x.y), z: log2_float(x.z), w: log2_float(x.w) };
+
+public inline fn sqrt_vec2(x : Vec2) -> Vec2 = Vec2 { x: sqrt_float(x.x), y: sqrt_float(x.y) };
+public inline fn sqrt_vec3(x : Vec3) -> Vec3 = Vec3 { x: sqrt_float(x.x), y: sqrt_float(x.y), z: sqrt_float(x.z) };
+public inline fn sqrt_vec4(x : Vec4) -> Vec4 = Vec4 { x: sqrt_float(x.x), y: sqrt_float(x.y), z: sqrt_float(x.z), w: sqrt_float(x.w) };
+
+public inline fn inversesqrt_vec2(x : Vec2) -> Vec2 = Vec2 { x: inversesqrt_float(x.x), y: inversesqrt_float(x.y) };
+public inline fn inversesqrt_vec3(x : Vec3) -> Vec3 = Vec3 { x: inversesqrt_float(x.x), y: inversesqrt_float(x.y), z: inversesqrt_float(x.z) };
+public inline fn inversesqrt_vec4(x : Vec4) -> Vec4 = Vec4 { x: inversesqrt_float(x.x), y: inversesqrt_float(x.y), z: inversesqrt_float(x.z), w: inversesqrt_float(x.w) };
+
+public inline fn radians_vec2(x : Vec2) -> Vec2 = Vec2 { x: radians_float(x.x), y: radians_float(x.y) };
+public inline fn radians_vec3(x : Vec3) -> Vec3 = Vec3 { x: radians_float(x.x), y: radians_float(x.y), z: radians_float(x.z) };
+public inline fn radians_vec4(x : Vec4) -> Vec4 = Vec4 { x: radians_float(x.x), y: radians_float(x.y), z: radians_float(x.z), w: radians_float(x.w) };
+
+public inline fn degrees_vec2(x : Vec2) -> Vec2 = Vec2 { x: degrees_float(x.x), y: degrees_float(x.y) };
+public inline fn degrees_vec3(x : Vec3) -> Vec3 = Vec3 { x: degrees_float(x.x), y: degrees_float(x.y), z: degrees_float(x.z) };
+public inline fn degrees_vec4(x : Vec4) -> Vec4 = Vec4 { x: degrees_float(x.x), y: degrees_float(x.y), z: degrees_float(x.z), w: degrees_float(x.w) };
+
+public inline fn abs_vec2(x : Vec2) -> Vec2 = Vec2 { x: abs_float(x.x), y: abs_float(x.y) };
+public inline fn abs_vec3(x : Vec3) -> Vec3 = Vec3 { x: abs_float(x.x), y: abs_float(x.y), z: abs_float(x.z) };
+public inline fn abs_vec4(x : Vec4) -> Vec4 = Vec4 { x: abs_float(x.x), y: abs_float(x.y), z: abs_float(x.z), w: abs_float(x.w) };
+
+public inline fn sign_vec2(x : Vec2) -> Vec2 = Vec2 { x: sign_float(x.x), y: sign_float(x.y) };
+public inline fn sign_vec3(x : Vec3) -> Vec3 = Vec3 { x: sign_float(x.x), y: sign_float(x.y), z: sign_float(x.z) };
+public inline fn sign_vec4(x : Vec4) -> Vec4 = Vec4 { x: sign_float(x.x), y: sign_float(x.y), z: sign_float(x.z), w: sign_float(x.w) };
+
+public inline fn floor_vec2(x : Vec2) -> Vec2 = Vec2 { x: floor_float(x.x), y: floor_float(x.y) };
+public inline fn floor_vec3(x : Vec3) -> Vec3 = Vec3 { x: floor_float(x.x), y: floor_float(x.y), z: floor_float(x.z) };
+public inline fn floor_vec4(x : Vec4) -> Vec4 = Vec4 { x: floor_float(x.x), y: floor_float(x.y), z: floor_float(x.z), w: floor_float(x.w) };
+
+public inline fn ceil_vec2(x : Vec2) -> Vec2 = Vec2 { x: ceil_float(x.x), y: ceil_float(x.y) };
+public inline fn ceil_vec3(x : Vec3) -> Vec3 = Vec3 { x: ceil_float(x.x), y: ceil_float(x.y), z: ceil_float(x.z) };
+public inline fn ceil_vec4(x : Vec4) -> Vec4 = Vec4 { x: ceil_float(x.x), y: ceil_float(x.y), z: ceil_float(x.z), w: ceil_float(x.w) };
+
+public inline fn round_vec2(x : Vec2) -> Vec2 = Vec2 { x: round_float(x.x), y: round_float(x.y) };
+public inline fn round_vec3(x : Vec3) -> Vec3 = Vec3 { x: round_float(x.x), y: round_float(x.y), z: round_float(x.z) };
+public inline fn round_vec4(x : Vec4) -> Vec4 = Vec4 { x: round_float(x.x), y: round_float(x.y), z: round_float(x.z), w: round_float(x.w) };
+
+public inline fn fract_vec2(x : Vec2) -> Vec2 = Vec2 { x: fract_float(x.x), y: fract_float(x.y) };
+public inline fn fract_vec3(x : Vec3) -> Vec3 = Vec3 { x: fract_float(x.x), y: fract_float(x.y), z: fract_float(x.z) };
+public inline fn fract_vec4(x : Vec4) -> Vec4 = Vec4 { x: fract_float(x.x), y: fract_float(x.y), z: fract_float(x.z), w: fract_float(x.w) };
+
+public inline fn mod_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: mod_float(a.x, b.x), y: mod_float(a.y, b.y) };
+public inline fn mod_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: mod_float(a.x, b.x), y: mod_float(a.y, b.y), z: mod_float(a.z, b.z) };
+public inline fn mod_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: mod_float(a.x, b.x), y: mod_float(a.y, b.y), z: mod_float(a.z, b.z), w: mod_float(a.w, b.w) };
+
+public inline fn min_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: min_float(a.x, b.x), y: min_float(a.y, b.y) };
+public inline fn min_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: min_float(a.x, b.x), y: min_float(a.y, b.y), z: min_float(a.z, b.z) };
+public inline fn min_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: min_float(a.x, b.x), y: min_float(a.y, b.y), z: min_float(a.z, b.z), w: min_float(a.w, b.w) };
+
+public inline fn max_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: max_float(a.x, b.x), y: max_float(a.y, b.y) };
+public inline fn max_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: max_float(a.x, b.x), y: max_float(a.y, b.y), z: max_float(a.z, b.z) };
+public inline fn max_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: max_float(a.x, b.x), y: max_float(a.y, b.y), z: max_float(a.z, b.z), w: max_float(a.w, b.w) };
+
+public inline fn pow_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: pow_float(a.x, b.x), y: pow_float(a.y, b.y) };
+public inline fn pow_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: pow_float(a.x, b.x), y: pow_float(a.y, b.y), z: pow_float(a.z, b.z) };
+public inline fn pow_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: pow_float(a.x, b.x), y: pow_float(a.y, b.y), z: pow_float(a.z, b.z), w: pow_float(a.w, b.w) };
+
+public inline fn step_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: step_float(a.x, b.x), y: step_float(a.y, b.y) };
+public inline fn step_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: step_float(a.x, b.x), y: step_float(a.y, b.y), z: step_float(a.z, b.z) };
+public inline fn step_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: step_float(a.x, b.x), y: step_float(a.y, b.y), z: step_float(a.z, b.z), w: step_float(a.w, b.w) };
+
+public inline fn atan_yx_vec2(a : Vec2, b : Vec2) -> Vec2 = Vec2 { x: atan_yx_float(a.x, b.x), y: atan_yx_float(a.y, b.y) };
+public inline fn atan_yx_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: atan_yx_float(a.x, b.x), y: atan_yx_float(a.y, b.y), z: atan_yx_float(a.z, b.z) };
+public inline fn atan_yx_vec4(a : Vec4, b : Vec4) -> Vec4 = Vec4 { x: atan_yx_float(a.x, b.x), y: atan_yx_float(a.y, b.y), z: atan_yx_float(a.z, b.z), w: atan_yx_float(a.w, b.w) };
+
+public inline fn clamp_vec2(a : Vec2, b : Vec2, c : Vec2) -> Vec2 = Vec2 { x: clamp_float(a.x, b.x, c.x), y: clamp_float(a.y, b.y, c.y) };
+public inline fn clamp_vec3(a : Vec3, b : Vec3, c : Vec3) -> Vec3 = Vec3 { x: clamp_float(a.x, b.x, c.x), y: clamp_float(a.y, b.y, c.y), z: clamp_float(a.z, b.z, c.z) };
+public inline fn clamp_vec4(a : Vec4, b : Vec4, c : Vec4) -> Vec4 = Vec4 { x: clamp_float(a.x, b.x, c.x), y: clamp_float(a.y, b.y, c.y), z: clamp_float(a.z, b.z, c.z), w: clamp_float(a.w, b.w, c.w) };
+
+public inline fn mix_vec2(a : Vec2, b : Vec2, c : Vec2) -> Vec2 = Vec2 { x: mix_float(a.x, b.x, c.x), y: mix_float(a.y, b.y, c.y) };
+public inline fn mix_vec3(a : Vec3, b : Vec3, c : Vec3) -> Vec3 = Vec3 { x: mix_float(a.x, b.x, c.x), y: mix_float(a.y, b.y, c.y), z: mix_float(a.z, b.z, c.z) };
+public inline fn mix_vec4(a : Vec4, b : Vec4, c : Vec4) -> Vec4 = Vec4 { x: mix_float(a.x, b.x, c.x), y: mix_float(a.y, b.y, c.y), z: mix_float(a.z, b.z, c.z), w: mix_float(a.w, b.w, c.w) };
+
+public inline fn smoothstep_vec2(a : Vec2, b : Vec2, c : Vec2) -> Vec2 = Vec2 { x: smoothstep_float(a.x, b.x, c.x), y: smoothstep_float(a.y, b.y, c.y) };
+public inline fn smoothstep_vec3(a : Vec3, b : Vec3, c : Vec3) -> Vec3 = Vec3 { x: smoothstep_float(a.x, b.x, c.x), y: smoothstep_float(a.y, b.y, c.y), z: smoothstep_float(a.z, b.z, c.z) };
+public inline fn smoothstep_vec4(a : Vec4, b : Vec4, c : Vec4) -> Vec4 = Vec4 { x: smoothstep_float(a.x, b.x, c.x), y: smoothstep_float(a.y, b.y, c.y), z: smoothstep_float(a.z, b.z, c.z), w: smoothstep_float(a.w, b.w, c.w) };
+
+// ---------- geometria ----------
+
+public inline fn dot_float(a : f32, b : f32) -> f32 = a * b;
+public inline fn dot_vec2(a : Vec2, b : Vec2) -> f32 = a.x * b.x + a.y * b.y;
+public inline fn dot_vec3(a : Vec3, b : Vec3) -> f32 = a.x * b.x + a.y * b.y + a.z * b.z;
+public inline fn dot_vec4(a : Vec4, b : Vec4) -> f32 = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+
+public inline fn length_float(x : f32) -> f32 = abs_float(x);
+public inline fn length_vec2(x : Vec2) -> f32 = sqrtf(dot_vec2(x, x));
+public inline fn length_vec3(x : Vec3) -> f32 = sqrtf(dot_vec3(x, x));
+public inline fn length_vec4(x : Vec4) -> f32 = sqrtf(dot_vec4(x, x));
+
+public inline fn distance_float(a : f32, b : f32) -> f32 = abs_float(a - b);
+public inline fn distance_vec2(a : Vec2, b : Vec2) -> f32 = length_vec2(sub_vec2(a, b));
+public inline fn distance_vec3(a : Vec3, b : Vec3) -> f32 = length_vec3(sub_vec3(a, b));
+public inline fn distance_vec4(a : Vec4, b : Vec4) -> f32 = length_vec4(sub_vec4(a, b));
+
+// Wektor zerowy zostaje zerowy, zamiast zmienić się w NaN.
+public inline fn normalize_float(x : f32) -> f32 = sign_float(x);
+public inline fn normalize_vec2(x : Vec2) -> Vec2 {
+    let size : f32 = length_vec2(x);
+    if size > 0.0 { mul_vec2(x, splat_vec2(1.0 / size)) } else { x }
+}
+public inline fn normalize_vec3(x : Vec3) -> Vec3 {
+    let size : f32 = length_vec3(x);
+    if size > 0.0 { mul_vec3(x, splat_vec3(1.0 / size)) } else { x }
+}
+public inline fn normalize_vec4(x : Vec4) -> Vec4 {
+    let size : f32 = length_vec4(x);
+    if size > 0.0 { mul_vec4(x, splat_vec4(1.0 / size)) } else { x }
+}
+
+public inline fn cross_vec3(a : Vec3, b : Vec3) -> Vec3 = Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
+
+// Odbicie `a` od powierzchni o normalnej `b`.
+public inline fn reflect_vec2(a : Vec2, b : Vec2) -> Vec2 = sub_vec2(a, mul_vec2(b, splat_vec2(2.0 * dot_vec2(b, a))));
+public inline fn reflect_vec3(a : Vec3, b : Vec3) -> Vec3 = sub_vec3(a, mul_vec3(b, splat_vec3(2.0 * dot_vec3(b, a))));
+public inline fn reflect_vec4(a : Vec4, b : Vec4) -> Vec4 = sub_vec4(a, mul_vec4(b, splat_vec4(2.0 * dot_vec4(b, a))));
+
+// Załamanie `a` na powierzchni o normalnej `b`; `ratio` to stosunek współczynników załamania.
+public fn refract_vec2(a : Vec2, b : Vec2, ratio : f32) -> Vec2 {
+    let along : f32 = dot_vec2(b, a);
+    let rest : f32 = 1.0 - ratio * ratio * (1.0 - along * along);
+    if rest < 0.0 {
+        return splat_vec2(0.0);
+    }
+    sub_vec2(mul_vec2(a, splat_vec2(ratio)), mul_vec2(b, splat_vec2(ratio * along + sqrtf(rest))))
+}
+public fn refract_vec3(a : Vec3, b : Vec3, ratio : f32) -> Vec3 {
+    let along : f32 = dot_vec3(b, a);
+    let rest : f32 = 1.0 - ratio * ratio * (1.0 - along * along);
+    if rest < 0.0 {
+        return splat_vec3(0.0);
+    }
+    sub_vec3(mul_vec3(a, splat_vec3(ratio)), mul_vec3(b, splat_vec3(ratio * along + sqrtf(rest))))
+}
+public fn refract_vec4(a : Vec4, b : Vec4, ratio : f32) -> Vec4 {
+    let along : f32 = dot_vec4(b, a);
+    let rest : f32 = 1.0 - ratio * ratio * (1.0 - along * along);
+    if rest < 0.0 {
+        return splat_vec4(0.0);
+    }
+    sub_vec4(mul_vec4(a, splat_vec4(ratio)), mul_vec4(b, splat_vec4(ratio * along + sqrtf(rest))))
+}
+
+// ---------- macierze ----------
+
+public fn transpose_mat2(m : Mat2) -> Mat2 = Mat2 { c0: Vec2 { x: m.c0.x, y: m.c1.x }, c1: Vec2 { x: m.c0.y, y: m.c1.y } };
+public fn transpose_mat3(m : Mat3) -> Mat3 = Mat3 { c0: Vec3 { x: m.c0.x, y: m.c1.x, z: m.c2.x }, c1: Vec3 { x: m.c0.y, y: m.c1.y, z: m.c2.y }, c2: Vec3 { x: m.c0.z, y: m.c1.z, z: m.c2.z } };
+public fn transpose_mat4(m : Mat4) -> Mat4 = Mat4 { c0: Vec4 { x: m.c0.x, y: m.c1.x, z: m.c2.x, w: m.c3.x }, c1: Vec4 { x: m.c0.y, y: m.c1.y, z: m.c2.y, w: m.c3.y }, c2: Vec4 { x: m.c0.z, y: m.c1.z, z: m.c2.z, w: m.c3.z }, c3: Vec4 { x: m.c0.w, y: m.c1.w, z: m.c2.w, w: m.c3.w } };
+
+// Macierz bez odwrotności (wyznacznik 0) daje same zera.
+fn inverse_or_zero(determinant : f32) -> f32 = if determinant == 0.0 { 0.0 } else { 1.0 / determinant };
+
+public fn inverse_mat2(m : Mat2) -> Mat2 {
+    let scale : f32 = inverse_or_zero(m.c0.x * m.c1.y - m.c1.x * m.c0.y);
+    Mat2 { c0: Vec2 { x: m.c1.y * scale, y: -m.c0.y * scale }, c1: Vec2 { x: -m.c1.x * scale, y: m.c0.x * scale } }
+}
+
+public fn inverse_mat3(m : Mat3) -> Mat3 {
+    let a : Vec3 = cross_vec3(m.c1, m.c2);
+    let b : Vec3 = cross_vec3(m.c2, m.c0);
+    let c : Vec3 = cross_vec3(m.c0, m.c1);
+    let scale : Vec3 = splat_vec3(inverse_or_zero(dot_vec3(m.c0, a)));
+    transpose_mat3(Mat3 { c0: mul_vec3(a, scale), c1: mul_vec3(b, scale), c2: mul_vec3(c, scale) })
+}
+
+// Wyznaczniki 2x2 z dwóch górnych (`s`) i dwóch dolnych (`c`) wierszy.
+public fn inverse_mat4(m : Mat4) -> Mat4 {
+    let s0 : f32 = m.c0.x * m.c1.y - m.c0.y * m.c1.x;
+    let s1 : f32 = m.c0.x * m.c2.y - m.c0.y * m.c2.x;
+    let s2 : f32 = m.c0.x * m.c3.y - m.c0.y * m.c3.x;
+    let s3 : f32 = m.c1.x * m.c2.y - m.c1.y * m.c2.x;
+    let s4 : f32 = m.c1.x * m.c3.y - m.c1.y * m.c3.x;
+    let s5 : f32 = m.c2.x * m.c3.y - m.c2.y * m.c3.x;
+    let c0 : f32 = m.c0.z * m.c1.w - m.c0.w * m.c1.z;
+    let c1 : f32 = m.c0.z * m.c2.w - m.c0.w * m.c2.z;
+    let c2 : f32 = m.c0.z * m.c3.w - m.c0.w * m.c3.z;
+    let c3 : f32 = m.c1.z * m.c2.w - m.c1.w * m.c2.z;
+    let c4 : f32 = m.c1.z * m.c3.w - m.c1.w * m.c3.z;
+    let c5 : f32 = m.c2.z * m.c3.w - m.c2.w * m.c3.z;
+    let k : f32 = inverse_or_zero(s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0);
+    Mat4 {
+        c0: Vec4 {
+            x: (m.c1.y * c5 - m.c2.y * c4 + m.c3.y * c3) * k,
+            y: (-m.c0.y * c5 + m.c2.y * c2 - m.c3.y * c1) * k,
+            z: (m.c0.y * c4 - m.c1.y * c2 + m.c3.y * c0) * k,
+            w: (-m.c0.y * c3 + m.c1.y * c1 - m.c2.y * c0) * k,
+        },
+        c1: Vec4 {
+            x: (-m.c1.x * c5 + m.c2.x * c4 - m.c3.x * c3) * k,
+            y: (m.c0.x * c5 - m.c2.x * c2 + m.c3.x * c1) * k,
+            z: (-m.c0.x * c4 + m.c1.x * c2 - m.c3.x * c0) * k,
+            w: (m.c0.x * c3 - m.c1.x * c1 + m.c2.x * c0) * k,
+        },
+        c2: Vec4 {
+            x: (m.c1.w * s5 - m.c2.w * s4 + m.c3.w * s3) * k,
+            y: (-m.c0.w * s5 + m.c2.w * s2 - m.c3.w * s1) * k,
+            z: (m.c0.w * s4 - m.c1.w * s2 + m.c3.w * s0) * k,
+            w: (-m.c0.w * s3 + m.c1.w * s1 - m.c2.w * s0) * k,
+        },
+        c3: Vec4 {
+            x: (-m.c1.z * s5 + m.c2.z * s4 - m.c3.z * s3) * k,
+            y: (m.c0.z * s5 - m.c2.z * s2 + m.c3.z * s1) * k,
+            z: (-m.c0.z * s4 + m.c1.z * s2 - m.c3.z * s0) * k,
+            w: (m.c0.z * s3 - m.c1.z * s1 + m.c2.z * s0) * k,
+        },
+    }
+}

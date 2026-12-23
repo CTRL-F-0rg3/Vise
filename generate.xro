@@ -1,0 +1,330 @@
+// Sprawdzony program na moduł xore.
+//
+// Moduł ma: `Vertex`, strukturę z polami `uniform`, `shader()` i metody `draw`, `draw_indexed`
+// oraz `quad`. Trójkąty liczy biblioteka (`vise::raster`), tu powstaje tylko to, co zależy od
+// shadera. Wyrażenia są w `generate/expressions.xro`, instrukcje w `generate/statements.xro`.
+
+use crate::check;
+use crate::check::Checked;
+use crate::generate::expressions;
+use crate::generate::statements;
+use crate::generate::writer;
+use crate::generate::writer::Writer;
+use crate::names;
+use crate::syntax::{Function, Global, Role, Tree};
+use crate::types;
+use crate::types::Type;
+
+public fn generate(tree : Tree, checked : Checked, file : str, shader_type : str) -> [str] {
+    let mut w : Writer = writer::new();
+    header(w, file);
+    structs(w, tree);
+    shader(w, tree, checked, shader_type);
+    drawing(w, tree, shader_type);
+    constants(w, tree, checked);
+    for index in checked.reached {
+        helper(w, tree, checked, index, shader_type);
+    }
+    point(w, tree);
+    vertex(w, tree, checked, shader_type);
+    fragment(w, tree, checked, shader_type);
+    triangles(w, tree, shader_type);
+    clipping(w);
+    w.lines.clone()
+}
+
+fn header(mut w : Writer, file : str) -> unit {
+    w.line(f"// Powstał z {file} (visec). Zmiany wpisuj tam: ten plik jest nadpisywany.");
+    w.line("");
+    w.line("use import vise::builtin;");
+    w.line("use import vise::context::\{Context, Frame\};");
+    w.line("use import vise::raster;");
+    w.line("use import vise::raster::\{Row, Triangle, Weights\};");
+    w.line("use import vise::texture;");
+    w.line("use import vise::texture::Texture;");
+    w.line("use import vise::vector;");
+    w.line("use import vise::vector::\{Vec2, Vec3, Vec4, Mat2, Mat3, Mat4\};");
+}
+
+fn type_named(tree : Tree, name : str) -> Type = check::known_type(tree, name) ?? Type::Invalid;
+
+fn count_role(tree : Tree, role : Role) -> usize {
+    let mut count : usize = 0;
+    for global in tree.globals {
+        if global.role == role {
+            count += 1;
+        }
+    }
+    count
+}
+
+// ---------- to, co widzi program ----------
+
+fn structs(mut w : Writer, tree : Tree) -> unit {
+    for structure in tree.structs {
+        w.line("");
+        w.open(f"public struct {structure.name.text} \{");
+        for field in structure.fields {
+            w.line(f"public {field.name.text} : {types::xore_name(type_named(tree, field.ty.text))},");
+        }
+        w.close("}");
+    }
+    w.line("");
+    w.line("// Dane jednego wierzchołka (`in`).");
+    w.open("public struct Vertex {");
+    fields(w, tree, Role::Attribute);
+    w.close("}");
+}
+
+fn fields(mut w : Writer, tree : Tree, role : Role) -> unit {
+    for global in tree.globals {
+        if global.role == role {
+            w.line(f"public {global.name.text} : {types::xore_name(type_named(tree, global.ty.text))},");
+        }
+    }
+}
+
+fn shader(mut w : Writer, tree : Tree, checked : Checked, shader_type : str) -> unit {
+    w.line("");
+    w.line("// Wartości `uniform`.");
+    w.open(f"public struct {shader_type} \{");
+    fields(w, tree, Role::Uniform);
+    w.close("}");
+    w.line("");
+    w.open(f"public fn shader() -> {shader_type} = {shader_type} \{");
+    for global in tree.globals {
+        if global.role == Role::Uniform {
+            let ty : Type = type_named(tree, global.ty.text);
+            let value : str = match global.value {
+                some(id) => expressions::converted(tree, checked, id, ty),
+                none => expressions::zero(tree, ty),
+            };
+            w.line(f"{global.name.text}: {value},");
+        }
+    }
+    w.close("};");
+}
+
+fn drawing(mut w : Writer, tree : Tree, shader_type : str) -> unit {
+    w.line("");
+    w.open(f"impl {shader_type} \{");
+    w.line("// Każde trzy wierzchołki to jeden trójkąt.");
+    w.open("public fn draw(self, mut ctx : Context, vertices : [Vertex]) -> unit {");
+    w.line("ctx.prepare();");
+    w.line("let frame : Frame = ctx.frame();");
+    w.line("let mut index : usize = 0;");
+    w.open("while index + 2 < vertices.len() {");
+    w.line("vise_draw(self, ctx, vise_vertex(self, frame, vertices[index]), vise_vertex(self, frame, vertices[index + 1]), vise_vertex(self, frame, vertices[index + 2]));");
+    w.line("index += 3;");
+    w.close("}");
+    w.close("}");
+    w.line("");
+    w.line("// Każde trzy numery wierzchołków to jeden trójkąt.");
+    w.open("public fn draw_indexed(self, mut ctx : Context, vertices : [Vertex], indices : [u32]) -> unit {");
+    w.line("ctx.prepare();");
+    w.line("let frame : Frame = ctx.frame();");
+    w.line("let mut points : [VisePoint] = [];");
+    w.open("for vertex in vertices {");
+    w.line("points.push(vise_vertex(self, frame, vertex));");
+    w.close("}");
+    w.line("let mut index : usize = 0;");
+    w.open("while index + 2 < indices.len() {");
+    w.line("vise_draw(self, ctx, points[indices[index] as usize], points[indices[index + 1] as usize], points[indices[index + 2] as usize]);");
+    w.line("index += 3;");
+    w.close("}");
+    w.close("}");
+    if can_draw_quad(tree) {
+        quad(w, tree);
+    }
+    w.close("}");
+}
+
+// `quad` wymaga, żeby wierzchołek miał tylko `vec2 position` i ewentualnie `vec2 uv`.
+fn can_draw_quad(tree : Tree) -> bool {
+    let mut has_position : bool = false;
+    for global in tree.globals {
+        if global.role == Role::Attribute {
+            if global.ty.text != "vec2" or (global.name.text != "position" and global.name.text != "uv") {
+                return false;
+            }
+            has_position = has_position or global.name.text == "position";
+        }
+    }
+    has_position
+}
+
+fn quad(mut w : Writer, tree : Tree) -> unit {
+    let has_uv : bool = count_role(tree, Role::Attribute) == 2;
+    w.line("");
+    w.line("// Prostokąt: `position` od (x, y) do (x + width, y + height), `uv` od 0 do 1.");
+    w.open("public fn quad(self, mut ctx : Context, x : f32, y : f32, width : f32, height : f32) -> unit {");
+    let corners : [str] = ["x, y", "x + width, y", "x + width, y + height", "x, y + height"];
+    let places : [str] = ["0.0, 0.0", "1.0, 0.0", "1.0, 1.0", "0.0, 1.0"];
+    let letters : [str] = ["a", "b", "c", "d"];
+    for index in 0..corners.len() {
+        let uv : str = if has_uv { f", uv: vector::vec2({places[index]})" } else { "" };
+        w.line(f"let {letters[index]} : Vertex = Vertex \{ position: vector::vec2({corners[index]}){uv} \};");
+    }
+    w.line("self.draw(ctx, [a, b, c, a, c, d]);");
+    w.close("}");
+}
+
+// ---------- kod shadera ----------
+
+fn constants(mut w : Writer, tree : Tree, checked : Checked) -> unit {
+    for global in tree.globals {
+        if global.role == Role::Constant {
+            let ty : Type = type_named(tree, global.ty.text);
+            match global.value {
+                some(id) => {
+                    w.line("");
+                    w.line(f"inline fn {names::constant(global.name.text)}() -> {types::xore_name(ty)} = {expressions::converted(tree, checked, id, ty)};");
+                }
+                none => {}
+            }
+        }
+    }
+}
+
+fn helper(mut w : Writer, tree : Tree, checked : Checked, index : usize, shader_type : str) -> unit {
+    let name : str = tree.functions[index].name.text;
+    let result : Type = type_named(tree, tree.functions[index].result.text);
+    let mut parameters : str = f"vise_shader : {shader_type}, vise_frame : Frame";
+    for parameter in tree.functions[index].parameters {
+        parameters = f"{parameters}, {names::local(parameter.name.text)} : {types::xore_name(type_named(tree, parameter.ty.text))}";
+    }
+    w.line("");
+    w.open(f"inline fn {names::function(name)}({parameters}) -> {types::xore_name(result)} \{");
+    for parameter in tree.functions[index].parameters {
+        if check::has(checked.written, f"{name}/{parameter.name.text}") {
+            let local : str = names::local(parameter.name.text);
+            w.line(f"let mut {local} : {types::xore_name(type_named(tree, parameter.ty.text))} = {local};");
+        }
+    }
+    statements::body(w, tree, checked, index, "");
+    if result != Type::Void and not statements::ends_with_return(tree, tree.functions[index].body) {
+        w.line(f"return {expressions::zero(tree, result)};");
+    }
+    w.close("}");
+}
+
+fn point(mut w : Writer, tree : Tree) -> unit {
+    w.line("");
+    w.line("// Wynik `vertex()`: miejsce i wartości `varying`.");
+    w.open("struct VisePoint {");
+    w.line("vise_position : Vec4,");
+    for global in tree.globals {
+        if global.role == Role::Varying {
+            w.line(f"{global.name.text} : {types::xore_name(type_named(tree, global.ty.text))},");
+        }
+    }
+    w.close("}");
+    w.line("");
+    w.open("inline fn vise_between(a : VisePoint, b : VisePoint, t : f32) -> VisePoint = VisePoint {");
+    w.line("vise_position: builtin::mix_vec4(a.vise_position, b.vise_position, vector::splat_vec4(t)),");
+    for global in tree.globals {
+        if global.role == Role::Varying {
+            let ty : Type = type_named(tree, global.ty.text);
+            let amount : str = if ty == Type::Float { "t" } else { f"vector::splat_{types::name(ty)}(t)" };
+            w.line(f"{global.name.text}: builtin::mix_{types::name(ty)}(a.{global.name.text}, b.{global.name.text}, {amount}),");
+        }
+    }
+    w.close("};");
+}
+
+fn vertex(mut w : Writer, tree : Tree, checked : Checked, shader_type : str) -> unit {
+    w.line("");
+    w.open(f"inline fn vise_vertex(vise_shader : {shader_type}, vise_frame : Frame, vise_input : Vertex) -> VisePoint \{");
+    w.open("let mut vise_point : VisePoint = VisePoint {");
+    w.line("vise_position: vector::vec4(0.0, 0.0, 0.0, 1.0),");
+    for global in tree.globals {
+        if global.role == Role::Varying {
+            w.line(f"{global.name.text}: {expressions::zero(tree, type_named(tree, global.ty.text))},");
+        }
+    }
+    w.close("};");
+    statements::body(w, tree, checked, checked.vertex, "vise_point");
+    w.close("}");
+}
+
+fn fragment(mut w : Writer, tree : Tree, checked : Checked, shader_type : str) -> unit {
+    w.line("");
+    w.line("// Kolor piksela; `none` po `discard`.");
+    w.open(f"inline fn vise_fragment(vise_shader : {shader_type}, vise_frame : Frame, vise_point : VisePoint) -> Vec4? \{");
+    w.line("let mut vise_output : Vec4 = vector::splat_vec4(0.0);");
+    statements::body(w, tree, checked, checked.fragment, "some(vise_output)");
+    w.close("}");
+}
+
+// ---------- od trójkąta do pikseli ----------
+
+fn triangles(mut w : Writer, tree : Tree, shader_type : str) -> unit {
+    w.line("");
+    w.open(f"fn vise_draw(shader : {shader_type}, ctx : Context, a : VisePoint, b : VisePoint, c : VisePoint) -> unit \{");
+    w.open("if raster::is_inside(a.vise_position) and raster::is_inside(b.vise_position) and raster::is_inside(c.vise_position) {");
+    w.line("vise_fill(shader, ctx, a, b, c);");
+    w.line("return;");
+    w.close("}");
+    w.line("let points : [VisePoint] = vise_clip(a, b, c);");
+    w.open("for index in 2..points.len() {");
+    w.line("vise_fill(shader, ctx, points[0], points[index - 1], points[index]);");
+    w.close("}");
+    w.close("}");
+    w.line("");
+    w.open(f"fn vise_fill(shader : {shader_type}, ctx : Context, a : VisePoint, b : VisePoint, c : VisePoint) -> unit \{");
+    w.line("let triangle : Triangle = raster::triangle(ctx, a.vise_position, b.vise_position, c.vise_position) ?? { return; };");
+    w.line("// Kopie na stosie: wartości nie są czytane z pamięci w każdym pikselu.");
+    w.line(f"let values : {shader_type} = shader;");
+    w.line("let target : Context = ctx;");
+    w.line("let frame : Frame = ctx.frame();");
+    w.open("for y in triangle.first_row..triangle.end_row {");
+    w.line("let row : Row = triangle.row(y);");
+    w.open("for x in row.start..row.end {");
+    w.line("let at : Weights = triangle.at(row, x);");
+    w.open("if target.hidden(x, y, at.depth) {");
+    w.line("continue;");
+    w.close("}");
+    w.open("let point : VisePoint = VisePoint {");
+    w.line("vise_position: raster::frag_coord(x, y, at),");
+    for global in tree.globals {
+        if global.role == Role::Varying {
+            let name : str = global.name.text;
+            w.line(f"{name}: raster::blend_{global.ty.text}(a.{name}, b.{name}, c.{name}, at),");
+        }
+    }
+    w.close("};");
+    w.open("match vise_fragment(values, frame, point) {");
+    w.line("some(color) => target.write(x, y, at.depth, color),");
+    w.line("none => {}");
+    w.close("}");
+    w.close("}");
+    w.close("}");
+    w.close("}");
+}
+
+// Trójkąt obcięty do tego, co widać: od 0 do 9 wierzchołków.
+fn clipping(mut w : Writer) -> unit {
+    w.line("");
+    w.open("fn vise_clip(a : VisePoint, b : VisePoint, c : VisePoint) -> [VisePoint] {");
+    w.line("let mut points : [VisePoint] = [a, b, c];");
+    w.open("for plane in 0..raster::PLANES {");
+    w.line("let mut kept : [VisePoint] = [];");
+    w.open("for index in 0..points.len() {");
+    w.line("let from : VisePoint = points[index];");
+    w.line("let to : VisePoint = points[(index + 1) % points.len()];");
+    w.line("let first : f32 = raster::plane_distance(from.vise_position, plane);");
+    w.line("let second : f32 = raster::plane_distance(to.vise_position, plane);");
+    w.open("if first >= 0.0 {");
+    w.line("kept.push(from);");
+    w.open("if second < 0.0 {");
+    w.line("kept.push(vise_between(from, to, raster::cut(first, second)));");
+    w.close("}");
+    w.next("} elif second >= 0.0 {");
+    w.line("kept.push(vise_between(to, from, raster::cut(second, first)));");
+    w.close("}");
+    w.close("}");
+    w.line("points = kept;");
+    w.close("}");
+    w.line("points");
+    w.close("}");
+}

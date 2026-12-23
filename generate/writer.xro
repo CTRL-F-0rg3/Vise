@@ -1,0 +1,33 @@
+// Linie wygenerowanego kodu z wcięciami.
+
+const INDENT : str = "    ";
+
+public struct Writer {
+    public lines : [str],
+    indent       : str,
+}
+
+public fn new() -> Writer = Writer { lines: [], indent: "" };
+
+impl Writer {
+    public fn line(mut self, text : str) -> unit {
+        self.lines.push(if text == "" { "" } else { f"{self.indent}{text}" });
+    }
+
+    // Linia, po której kod jest głębiej.
+    public fn open(mut self, text : str) -> unit {
+        self.line(text);
+        self.indent = f"{self.indent}{INDENT}";
+    }
+
+    public fn close(mut self, text : str) -> unit {
+        self.indent = self.indent[INDENT.len()..self.indent.len()];
+        self.line(text);
+    }
+
+    // Koniec jednego bloku i początek następnego: `} else {`.
+    public fn next(mut self, text : str) -> unit {
+        self.close(text);
+        self.indent = f"{self.indent}{INDENT}";
+    }
+}

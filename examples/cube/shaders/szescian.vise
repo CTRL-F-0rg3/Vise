@@ -1,0 +1,27 @@
+#version vise 1
+
+uniform mat4 camera;
+uniform mat4 model;
+uniform vec3 light = vec3(0.4, 0.8, 0.6);
+uniform sampler2D skin;
+
+in vec3 position;
+in vec3 normal;
+in vec2 uv;
+varying vec3 v_normal;
+varying vec2 v_uv;
+out vec4 frag;
+
+const float AMBIENT = 0.25;
+
+void vertex() {
+    v_normal = mat3(model) * normal;
+    v_uv = uv;
+    vise_position = camera * model * vec4(position, 1.0);
+}
+
+void fragment() {
+    float strength = max(dot(normalize(v_normal), normalize(light)), 0.0);
+    frag = texture(skin, v_uv);
+    frag.rgb *= AMBIENT + (1.0 - AMBIENT) * strength;
+}

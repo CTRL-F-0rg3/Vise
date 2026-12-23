@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Imadło: podstawa, szczęka stała i ruchoma, śruba z pokrętłem, w szczękach piksel. -->
+  <path d="M1.6 13.2h9.6v1.6H1.6zM3.6 10.4h5.6v2.8H3.6z" fill="#7c6cf2"/>
+  <path d="M1.6 3.2h3.2v7.4H1.6z" fill="#a79bff"/>
+  <path d="M8.4 3.2h3.2v7.4H8.4z" fill="#a79bff"/>
+  <path d="M4.8 7.9h9.3v1.5H4.8z" fill="#7c6cf2"/>
+  <path d="M13.3 5.6h1.5v6.1h-1.5z" fill="#a79bff"/>
+  <path d="M5 3.4h3.2v3.2H5z" fill="#ff8a3d"/>
+</svg>

@@ -1,0 +1,71 @@
+// vise::transform — macierze dla scen 3D. Kąty są w radianach.
+//
+// Kolejność jak w OpenGL: `mul_mat4(perspective(...), mul_mat4(move_by(...), turn_y(...)))`
+// najpierw obraca, potem przesuwa, na końcu rzuca na ekran.
+
+use import vise::builtin::{cross_vec3, dot_vec3, normalize_vec3};
+use import vise::vector::{Mat4, Vec3, diagonal_mat4, mat4, sub_vec3, vec4};
+
+extern fn sinf(x : f32) -> f32;
+extern fn cosf(x : f32) -> f32;
+
+public fn identity() -> Mat4 = diagonal_mat4(1.0);
+
+public fn move_by(offset : Vec3) -> Mat4 = mat4(
+    vec4(1.0, 0.0, 0.0, 0.0),
+    vec4(0.0, 1.0, 0.0, 0.0),
+    vec4(0.0, 0.0, 1.0, 0.0),
+    vec4(offset.x, offset.y, offset.z, 1.0),
+);
+
+public fn scale_by(factor : Vec3) -> Mat4 = mat4(
+    vec4(factor.x, 0.0, 0.0, 0.0),
+    vec4(0.0, factor.y, 0.0, 0.0),
+    vec4(0.0, 0.0, factor.z, 0.0),
+    vec4(0.0, 0.0, 0.0, 1.0),
+);
+
+public fn turn_x(angle : f32) -> Mat4 = mat4(
+    vec4(1.0, 0.0, 0.0, 0.0),
+    vec4(0.0, cosf(angle), sinf(angle), 0.0),
+    vec4(0.0, -sinf(angle), cosf(angle), 0.0),
+    vec4(0.0, 0.0, 0.0, 1.0),
+);
+
+public fn turn_y(angle : f32) -> Mat4 = mat4(
+    vec4(cosf(angle), 0.0, -sinf(angle), 0.0),
+    vec4(0.0, 1.0, 0.0, 0.0),
+    vec4(sinf(angle), 0.0, cosf(angle), 0.0),
+    vec4(0.0, 0.0, 0.0, 1.0),
+);
+
+public fn turn_z(angle : f32) -> Mat4 = mat4(
+    vec4(cosf(angle), sinf(angle), 0.0, 0.0),
+    vec4(-sinf(angle), cosf(angle), 0.0, 0.0),
+    vec4(0.0, 0.0, 1.0, 0.0),
+    vec4(0.0, 0.0, 0.0, 1.0),
+);
+
+// `field` to pionowy kąt widzenia, `aspect` — szerokość obrazu przez wysokość.
+public fn perspective(field : f32, aspect : f32, near : f32, far : f32) -> Mat4 {
+    let zoom : f32 = cosf(field / 2.0) / sinf(field / 2.0);
+    mat4(
+        vec4(zoom / aspect, 0.0, 0.0, 0.0),
+        vec4(0.0, zoom, 0.0, 0.0),
+        vec4(0.0, 0.0, (far + near) / (near - far), -1.0),
+        vec4(0.0, 0.0, 2.0 * far * near / (near - far), 0.0),
+    )
+}
+
+// Kamera w punkcie `eye`, która patrzy na `target`.
+public fn look_at(eye : Vec3, target : Vec3, up : Vec3) -> Mat4 {
+    let forward : Vec3 = normalize_vec3(sub_vec3(target, eye));
+    let side : Vec3 = normalize_vec3(cross_vec3(forward, up));
+    let above : Vec3 = cross_vec3(side, forward);
+    mat4(
+        vec4(side.x, above.x, -forward.x, 0.0),
+        vec4(side.y, above.y, -forward.y, 0.0),
+        vec4(side.z, above.z, -forward.z, 0.0),
+        vec4(-dot_vec3(side, eye), -dot_vec3(above, eye), dot_vec3(forward, eye), 1.0),
+    )
+}

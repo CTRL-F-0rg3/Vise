@@ -1,0 +1,396 @@
+// Typy wyrażeń i znaczenie nazw.
+
+use crate::builtins;
+use crate::builtins::{Builtin, Shape};
+use crate::check;
+use crate::check::{Checker, FunctionCall, Local, Stage, Use};
+use crate::source::{At, Code};
+use crate::syntax::{ExprId, ExprKind, Name, Role, Struct, Tree};
+use crate::types;
+use crate::types::Type;
+
+const LARGEST_INT : u64 = 2147483647;
+
+public fn expression(mut c : Checker, tree : Tree, id : ExprId) -> Type {
+    let at : At = tree.expr_at(id);
+    let ty : Type = match tree.expressions[id].kind {
+        ExprKind::Int(digits) => integer(c, digits, at),
+        ExprKind::Float(_) => Type::Float,
+        ExprKind::Bool(_) => Type::Bool,
+        ExprKind::Name(name) => named(c, tree, id, name, at),
+        ExprKind::Unary(operator, value) => unary(c, tree, operator, value, at),
+        ExprKind::Binary(operator, left, right) => binary(c, tree, operator, left, right, at),
+        ExprKind::Choose(condition, yes, no) => choose(c, tree, condition, yes, no, at),
+        ExprKind::Call(name, arguments) => call(c, tree, id, name, arguments, at),
+        ExprKind::Member(base, member) => field(c, tree, base, member),
+        ExprKind::Index(base, index) => element(c, tree, base, index),
+    };
+    c.checked.types[id] = ty;
+    ty
+}
+
+// `int` ma 32 bity ze znakiem.
+fn integer(mut c : Checker, digits : str, at : At) -> Type {
+    let mut value : u64 = 0;
+    for index in 0..digits.len() {
+        value = value * 10 + (digits[index] - '0' as u8) as u64;
+        if value > LARGEST_INT {
+            c.error(Code::Type, at, "this number does not fit in `int`");
+            return Type::Invalid;
+        }
+    }
+    Type::Int
+}
+
+// ---------- nazwy ----------
+
+public fn find_local(c : Checker, name : str) -> Local? {
+    let mut index : usize = c.locals.len();
+    while index > 0 {
+        index -= 1;
+        if c.locals[index].name == name {
+            return some(c.locals[index]);
+        }
+    }
+    none
+}
+
+fn named(mut c : Checker, tree : Tree, id : ExprId, name : str, at : At) -> Type {
+    match find_local(c, name) {
+        some(local) => {
+            c.checked.uses[id] = Use::Local;
+            return local.ty;
+        }
+        none => {}
+    }
+    for global in tree.globals {
+        if global.name.text == name {
+            c.checked.uses[id] = Use::Global(global.role);
+            check_stage(c, global.role, name, at);
+            return check::known_type(tree, global.ty.text) ?? Type::Invalid;
+        }
+    }
+    match name {
+        "vise_position" => {
+            c.checked.uses[id] = Use::Position;
+            only_in(c, Stage::Vertex, name, at);
+            Type::Vec(4)
+        }
+        "vise_frag_coord" => {
+            c.checked.uses[id] = Use::FragCoord;
+            only_in(c, Stage::Fragment, name, at);
+            Type::Vec(4)
+        }
+        "vise_resolution" => {
+            c.checked.uses[id] = Use::Resolution;
+            not_in_constant(c, name, at);
+            Type::Vec(2)
+        }
+        _ => {
+            c.error(Code::Name, at, f"unknown name `{name}`");
+            Type::Invalid
+        }
+    }
+}
+
+fn check_stage(mut c : Checker, role : Role, name : str, at : At) -> unit {
+    match role {
+        Role::Constant => {}
+        Role::Uniform => not_in_constant(c, name, at),
+        Role::Attribute => only_in(c, Stage::Vertex, name, at),
+        Role::Output => only_in(c, Stage::Fragment, name, at),
+        Role::Varying => if c.stage != Stage::Vertex and c.stage != Stage::Fragment {
+            c.error(Code::Stage, at, f"`{name}` works only directly in `vertex()` and `fragment()`", "give it to the function as a parameter");
+        },
+    }
+}
+
+fn only_in(mut c : Checker, stage : Stage, name : str, at : At) -> unit {
+    if c.stage != stage {
+        let place : str = if stage == Stage::Vertex { "vertex" } else { "fragment" };
+        let help : str = if c.stage == Stage::Helper { "give it to the function as a parameter" } elif place == "vertex" { "pass it to `fragment()` through a `varying`" } else { "" };
+        c.error(Code::Stage, at, f"`{name}` works only directly in `{place}()`", help);
+    }
+}
+
+fn not_in_constant(mut c : Checker, name : str, at : At) -> unit {
+    if c.stage == Stage::Constant {
+        c.error(Code::Stage, at, f"`{name}` is not known before the shader runs");
+    }
+}
+
+// ---------- operatory ----------
+
+fn unary(mut c : Checker, tree : Tree, operator : str, value : ExprId, at : At) -> Type {
+    let ty : Type = expression(c, tree, value);
+    let fits : bool = if operator == "!" { ty == Type::Bool } else { types::size(ty) > 0 or types::columns(ty) > 0 };
+    if not fits and ty != Type::Invalid {
+        c.error(Code::Type, at, f"cannot use `{operator}` with `{types::name(ty)}`");
+        return Type::Invalid;
+    }
+    ty
+}
+
+fn binary(mut c : Checker, tree : Tree, operator : str, left : ExprId, right : ExprId, at : At) -> Type {
+    let a : Type = expression(c, tree, left);
+    let b : Type = expression(c, tree, right);
+    if a == Type::Invalid or b == Type::Invalid {
+        return Type::Invalid;
+    }
+    let both_scalar : bool = types::is_scalar(a) and types::is_scalar(b);
+    let found : Type? = match operator {
+        "&&" | "||" | "^^" => if a == Type::Bool and b == Type::Bool { some(Type::Bool) } else { none },
+        "<" | ">" | "<=" | ">=" => if both_scalar { some(Type::Bool) } else { none },
+        "==" | "!=" => if (a == b and a != Type::Sampler and a != Type::Void) or both_scalar { some(Type::Bool) } else { none },
+        _ => arithmetic(operator, a, b),
+    };
+    found ?? {
+        let help : str = if operator == "%" { "for floats use `mod(a, b)`" } else { "" };
+        c.error(Code::Type, at, f"cannot use `{operator}` with `{types::name(a)}` and `{types::name(b)}`", help);
+        Type::Invalid
+    }
+}
+
+// Typ wyniku `+ - * / %`; `none`, gdy te typy do siebie nie pasują.
+public fn arithmetic(operator : str, a : Type, b : Type) -> Type? {
+    if a == Type::Invalid or b == Type::Invalid {
+        return some(Type::Invalid);
+    }
+    if a == Type::Int and b == Type::Int {
+        return some(Type::Int);
+    }
+    if operator == "%" {
+        return none;
+    }
+    if types::is_scalar(a) and types::is_scalar(b) {
+        return some(Type::Float);
+    }
+    if a == b and (types::size(a) > 0 or types::columns(a) > 0) {
+        return some(a);
+    }
+    if types::is_scalar(a) and (types::size(b) > 0 or types::columns(b) > 0) {
+        return some(b);
+    }
+    if types::is_scalar(b) and (types::size(a) > 0 or types::columns(a) > 0) {
+        return some(a);
+    }
+    if operator == "*" and types::columns(a) > 0 and types::columns(a) == types::size(b) {
+        return some(b);
+    }
+    if operator == "*" and types::columns(b) > 0 and types::columns(b) == types::size(a) {
+        return some(a);
+    }
+    none
+}
+
+fn choose(mut c : Checker, tree : Tree, condition : ExprId, yes : ExprId, no : ExprId, at : At) -> Type {
+    let test : Type = expression(c, tree, condition);
+    let a : Type = expression(c, tree, yes);
+    let b : Type = expression(c, tree, no);
+    if not types::fits(test, Type::Bool) {
+        c.error(Code::Type, tree.expr_at(condition), f"expected `bool`, found `{types::name(test)}`");
+    }
+    if types::fits(a, b) {
+        return b;
+    }
+    if types::fits(b, a) {
+        return a;
+    }
+    c.error(Code::Type, at, f"both values must have the same type, found `{types::name(a)}` and `{types::name(b)}`");
+    Type::Invalid
+}
+
+// ---------- pola i elementy ----------
+
+fn field(mut c : Checker, tree : Tree, base : ExprId, member : Name) -> Type {
+    let ty : Type = expression(c, tree, base);
+    match ty {
+        Type::Invalid => Type::Invalid,
+        Type::Struct(name) => {
+            let owner : Struct = check::find_struct(tree, name) ?? { return Type::Invalid; };
+            for candidate in owner.fields {
+                if candidate.name.text == member.text {
+                    return check::known_type(tree, candidate.ty.text) ?? Type::Invalid;
+                }
+            }
+            c.error(Code::Name, member.at, f"`{name}` has no field `{member.text}`");
+            Type::Invalid
+        }
+        Type::Vec(size) => match types::components(member.text, size) {
+            some(parts) => if parts.len() == 1 { Type::Float } else { Type::Vec(parts.len()) },
+            none => {
+                c.error(Code::Name, member.at, f"`vec{size}` has no components `{member.text}`");
+                Type::Invalid
+            }
+        },
+        _ => {
+            c.error(Code::Type, member.at, f"`{types::name(ty)}` has no fields");
+            Type::Invalid
+        }
+    }
+}
+
+fn element(mut c : Checker, tree : Tree, base : ExprId, index : ExprId) -> Type {
+    let ty : Type = expression(c, tree, base);
+    let place : Type = expression(c, tree, index);
+    if place != Type::Int and place != Type::Invalid {
+        c.error(Code::Type, tree.expr_at(index), f"an index must be `int`, found `{types::name(place)}`");
+    }
+    let count : usize = match ty {
+        Type::Vec(size) => size,
+        Type::Mat(size) => size,
+        _ => {
+            if ty != Type::Invalid {
+                c.error(Code::Type, tree.expr_at(base), f"`{types::name(ty)}` has no elements");
+            }
+            return Type::Invalid;
+        }
+    };
+    match tree.expressions[index].kind {
+        ExprKind::Int(text) => if text.len() > 1 or (text[0] - '0' as u8) as usize >= count {
+            c.error(Code::Type, tree.expr_at(index), f"`{types::name(ty)}` has only {count} elements");
+        },
+        _ => {}
+    }
+    match ty {
+        Type::Mat(size) => Type::Vec(size),
+        _ => Type::Float,
+    }
+}
+
+// ---------- wywołania ----------
+
+fn call(mut c : Checker, tree : Tree, id : ExprId, name : Name, arguments : [ExprId], at : At) -> Type {
+    let mut found : [Type] = [];
+    let mut broken : bool = false;
+    for argument in arguments {
+        let ty : Type = expression(c, tree, argument);
+        broken = broken or ty == Type::Invalid;
+        found.push(ty);
+    }
+    match check::known_type(tree, name.text) {
+        some(ty) => {
+            c.checked.uses[id] = Use::Construct;
+            if not broken {
+                construct(c, tree, ty, found, at);
+            }
+            return ty;
+        }
+        none => {}
+    }
+    for index in 0..tree.functions.len() {
+        if tree.functions[index].name.text == name.text {
+            c.checked.uses[id] = Use::Function(index);
+            return call_function(c, tree, index, arguments, found, at);
+        }
+    }
+    c.checked.uses[id] = Use::Builtin;
+    call_builtin(c, name, found, broken, at)
+}
+
+fn call_function(mut c : Checker, tree : Tree, index : usize, arguments : [ExprId], found : [Type], at : At) -> Type {
+    let name : str = tree.functions[index].name.text;
+    let result : Type = check::known_type(tree, tree.functions[index].result.text) ?? Type::Invalid;
+    if c.stage == Stage::Constant or name == "vertex" or name == "fragment" {
+        c.error(Code::Stage, at, f"`{name}` cannot be called here");
+        return result;
+    }
+    c.calls.push(FunctionCall { from: c.function, to: index });
+    let count : usize = tree.functions[index].parameters.len();
+    if count != found.len() {
+        c.error(Code::Type, at, f"`{name}` takes {count} arguments, found {found.len()}");
+        return result;
+    }
+    for place in 0..count {
+        let wanted : Type = check::known_type(tree, tree.functions[index].parameters[place].ty.text) ?? Type::Invalid;
+        if not types::fits(found[place], wanted) {
+            c.error(Code::Type, tree.expr_at(arguments[place]), f"expected `{types::name(wanted)}`, found `{types::name(found[place])}`");
+        }
+    }
+    result
+}
+
+fn call_builtin(mut c : Checker, name : Name, found : [Type], broken : bool, at : At) -> Type {
+    let builtin : Builtin = builtins::find(name.text, found.len()) ?? {
+        c.error(Code::Name, name.at, f"unknown function `{name.text}`");
+        return Type::Invalid;
+    };
+    if builtin.shape == Shape::Pixels {
+        not_in_constant(c, name.text, at);
+    }
+    if builtin.count != found.len() {
+        c.error(Code::Type, at, f"`{name.text}` takes {builtin.count} arguments, found {found.len()}");
+        return Type::Invalid;
+    }
+    if broken {
+        return Type::Invalid;
+    }
+    let common : Type = builtins::common_type(builtin, found) ?? {
+        c.error(Code::Type, at, f"`{name.text}` does not take ({type_list(found)})");
+        return Type::Invalid;
+    };
+    builtins::result(builtin, common)
+}
+
+// `vec4(v.xyz, 1.0)`, `mat3(m)`, `float(i)`, `Light(position, color)`
+fn construct(mut c : Checker, tree : Tree, ty : Type, found : [Type], at : At) -> unit {
+    let fits : bool = match ty {
+        Type::Bool | Type::Int | Type::Float => found.len() == 1 and (types::is_scalar(found[0]) or found[0] == Type::Bool),
+        Type::Vec(size) => vector_fits(found, size),
+        Type::Mat(size) => matrix_fits(found, size),
+        Type::Struct(name) => struct_fits(tree, name, found),
+        _ => false,
+    };
+    if not fits {
+        c.error(Code::Type, at, f"cannot make `{types::name(ty)}` from ({type_list(found)})");
+    }
+}
+
+fn vector_fits(found : [Type], size : usize) -> bool {
+    let mut total : usize = 0;
+    for ty in found {
+        if types::size(ty) == 0 {
+            return false;
+        }
+        total += types::size(ty);
+    }
+    // Jedna liczba wypełnia cały wektor, a z dłuższego wektora bierze się początek.
+    total == size or (found.len() == 1 and (total == 1 or total > size))
+}
+
+fn matrix_fits(found : [Type], size : usize) -> bool {
+    if found.len() == 1 and (types::is_scalar(found[0]) or types::columns(found[0]) >= size) {
+        return true;
+    }
+    let mut columns : usize = 0;
+    let mut numbers : usize = 0;
+    for ty in found {
+        if ty == Type::Vec(size) {
+            columns += 1;
+        } elif types::is_scalar(ty) {
+            numbers += 1;
+        }
+    }
+    (columns == size and found.len() == size) or (numbers == size * size and found.len() == numbers)
+}
+
+fn struct_fits(tree : Tree, name : str, found : [Type]) -> bool {
+    let wanted : Struct = check::find_struct(tree, name) ?? { return false; };
+    if wanted.fields.len() != found.len() {
+        return false;
+    }
+    for index in 0..found.len() {
+        if not types::fits(found[index], check::known_type(tree, wanted.fields[index].ty.text) ?? Type::Invalid) {
+            return false;
+        }
+    }
+    true
+}
+
+fn type_list(found : [Type]) -> str {
+    let mut result : str = "";
+    for index in 0..found.len() {
+        result = if index == 0 { types::name(found[index]) } else { f"{result}, {types::name(found[index])}" };
+    }
+    result
+}

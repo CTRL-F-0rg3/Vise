@@ -1,88 +1,85 @@
 # Vise
 
-Biblioteka i język grafiki dla KosixOS, pisane w xore. Poprzednia wersja (Rust) leży w KosixOS
-w `userspace/archiwe/vise`.
+Język shaderów i biblioteka rysowania dla KosixOS, pisane w xore. Shader wygląda jak w OpenGL,
+a kompilator `visec` zamienia go na moduł xore, więc zła nazwa albo zły typ to błąd kompilacji.
 
-Etapy: tekst → `lexer` → `parser` → `bytecode` → `exec` → `draw` → `surface` → workshop-gate → ekran.
-Pliki etapów już są. Katalogi poniżej to na razie sama struktura: każdy plik ma opis swojej roli,
-a kod dopiero powstanie.
-
-## Etapy
-
-### Katalog główny
-
-| plik | rola |
-|---|---|
-| `vise.xore` | start i połączenie etapów |
-| `lexer.xro` | tekst na tokeny |
-| `parser.xro` | tokeny na drzewo i makra |
-| `bytecode.xro` | kod pośredni |
-| `exec.xro` | wykonanie kodu pośredniego |
-| `draw.xro` | operacje rysowania |
-| `surface.xro` | powierzchnia do rysowania |
-
-## Struktura
-
-### `scene/`
-
-| plik | rola |
-|---|---|
-| `node.xro` | drzewo elementów opisanych w języku Vise |
-| `layout.xro` | wymiary i położenie elementów |
-| `style.xro` | właściwości wyglądu i ich dziedziczenie |
-| `damage.xro` | co się zmieniło od ostatniej klatki |
-
-### `paint/`
-
-| plik | rola |
-|---|---|
-| `color.xro` | kolory i mieszanie |
-| `gradient.xro` | gradienty liniowe i promieniste |
-| `path.xro` | linie, krzywe, wypełnianie kształtów |
-| `corner.xro` | zaokrąglone rogi |
-| `shadow.xro` | cienie |
-| `blur.xro` | rozmycie i szkło |
-
-### `text/`
-
-| plik | rola |
-|---|---|
-| `font.xro` | wczytywanie czcionek i zapasowe kroje |
-| `shape.xro` | układ znaków w wierszu i łamanie wierszy |
-| `glyph_cache.xro` | pamięć gotowych znaków |
-
-### `image/`
-
-| plik | rola |
-|---|---|
-| `decode.xro` | dekodowanie obrazów |
-| `scale.xro` | skalowanie i dopasowanie |
-| `svg.xro` | rysowanie SVG |
-
-### `target/`
-
-| plik | rola |
-|---|---|
-| `gate.xro` | jedyne miejsce, które zna workshop-gate |
-| `buffer.xro` | rysowanie do bufora w pamięci, np. okna albo testu |
-
-### `settings/`
-
-| plik | rola |
-|---|---|
-| `settings.xro` | odczyt vise.json |
-
-## workshop-gate
-
-Warstwa GPU to submoduł `workshop-gate`. W KosixOS używane jest `userspace/workshop-gate`, więc
-zagnieżdżona kopia jest potrzebna tylko przy pracy nad samym Vise:
-
-```sh
-git submodule update --init
-KOSIX=/ścieżka/do/KosixOS just build
+```text
+tlo.vise --> visec --> tlo.xro --> xore --> program --> workshop-gate --> ekran
 ```
 
-## Zasada
+```glsl
+#version vise 1
 
-Vise rysuje tylko do powierzchni. O ekranie wie wyłącznie `target/gate.xro`, a czcionki i limity
-pochodzą z `config/vise.json`.
+uniform vec4 top;
+uniform vec4 bottom;
+
+in vec2 position;
+in vec2 uv;
+varying vec2 v_uv;
+out vec4 frag;
+
+void vertex() {
+    v_uv = uv;
+    vise_position = vec4(position, 0.0, 1.0);
+}
+
+void fragment() {
+    frag = mix(top, bottom, v_uv.y);
+}
+```
+
+```xore
+let mut ctx : Context = vise::open(screen);
+let mut shader : Tlo = tlo::shader();
+shader.top = vec4(0.12, 0.12, 0.18, 1.0);
+shader.bottom = vec4(0.55, 0.36, 0.96, 1.0);
+shader.draw(ctx, corners);
+ctx.show();
+```
+
+Pełny opis języka i biblioteki: `docs/manual/vise.md` w repozytorium KosixOS. Poprzednia wersja
+(Rust) leży tam w `userspace/archiwe/vise`.
+
+## Budowanie i testy
+
+```sh
+just build      # build/visec dla tego komputera
+just test       # język, błędy kompilatora, rysowanie w pamięci
+just editors    # kolory i ikona dla VS Code, vim i LazyVim
+```
+
+Potrzebne są `xore` i biblioteki z KosixOS; poza jego katalogiem ustaw `KOSIX=/ścieżka/do/KosixOS`.
+W KosixOS `just xore` sam kompiluje `shaders/*.vise` każdego projektu przed jego zbudowaniem.
+
+## Kompilator
+
+| plik | rola |
+|---|---|
+| `vise.xore` | program `visec`: opcje i kolejność etapów |
+| `source.xro` | pliki, `#include <...>` i wypisywanie błędów |
+| `lexer.xro` | tekst na tokeny, `#version` i `#include` |
+| `syntax.xro`, `parser.xro` | drzewo programu i tokeny na drzewo |
+| `types.xro`, `builtins.xro`, `names.xro` | typy, tabela funkcji wbudowanych, nazwy zastrzeżone |
+| `check.xro`, `check/` | nazwy, typy i to, czego wolno używać w którym etapie |
+| `generate.xro`, `generate/` | sprawdzony program na moduł xore |
+
+Backend dla prawdziwego GPU to drugi generator obok `generate`: dostaje to samo drzewo i te same
+typy z `check`.
+
+## Biblioteka `lib/vise/`
+
+| plik | rola |
+|---|---|
+| `lib.xro` | `vise::open`, `vise::open_buffer` |
+| `context.xro` | obraz i stan rysowania: mieszanie, głębia, przycinanie |
+| `vector.xro`, `transform.xro` | wektory, macierze, kamera |
+| `texture.xro` | obrazy dla `sampler2D` |
+| `builtin.xro` | funkcje wbudowane języka |
+| `raster.xro`, `color.xro` | trójkąty na piksele, kolor na piksel |
+| `target/` | dokąd się rysuje; tylko `target/gate.xro` zna workshop-gate |
+| `include/ui.vise` | `#include <ui>`: zaokrąglone rogi, ramki, cienie |
+
+## Plan
+
+`scene/`, `paint/`, `text/`, `image/` i `settings/` to na razie sama struktura: każdy plik ma opis
+swojej roli, a kodu nie ma. Czcionki i limity będą pochodzić z `config/vise.json`.

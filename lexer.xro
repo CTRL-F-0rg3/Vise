@@ -1,3 +1,264 @@
-public fn tokenize_count(src: str) -> usize {
-    src.len()
+// Tekst na tokeny. Tu są też obsługiwane `#version` i `#include`, więc parser widzi jeden ciąg
+// tokenów, a każdy token pamięta, z którego pliku pochodzi.
+
+use import std::fs;
+use crate::source;
+use crate::source::{At, Code, Report, Source};
+
+public const LANGUAGE_VERSION : str = "1";
+
+public enum Kind {
+    Name,
+    Int,
+    Float,
+    Symbol,
+    End,
+}
+
+public struct Token {
+    public kind : Kind,
+    public text : str,
+    public at   : At,
+}
+
+// Dwuznakowe symbole; reszta z `SINGLE` jest jednoznakowa.
+const DOUBLE : str = "++ -- += -= *= /= %= == != <= >= && || ^^ ";
+const SINGLE : str = "+-*/%<>=!?:;,.(){}[]";
+
+// Tokeny pliku i wszystkiego, co dołącza. Kończy je token `End`.
+public fn tokens(path : str, text : str, mut report : Report) -> [Token] {
+    let mut result : [Token] = [];
+    read_source(path, text, result, report);
+    let last : At = At { file: 0, start: text.len(), end: text.len() };
+    result.push(Token { kind: Kind::End, text: "end of file", at: last });
+    result
+}
+
+fn read_source(path : str, text : str, mut result : [Token], mut report : Report) -> unit {
+    let file : usize = report.sources.len();
+    report.sources.push(Source { path, text });
+    let mut has_version : bool = false;
+    let mut position : usize = 0;
+    while position < text.len() {
+        let c : u8 = text[position];
+        if is_space(c) {
+            position += 1;
+        } elif starts_with(text, position, "//") {
+            position = line_end(text, position);
+        } elif starts_with(text, position, "/*") {
+            position = comment_end(text, position) ?? {
+                report.add(Code::Syntax, At { file, start: position, end: position + 2 }, "this comment is never closed");
+                return;
+            };
+        } elif c == '#' as u8 {
+            let end : usize = directive_end(text, position);
+            let at : At = At { file, start: position, end };
+            let words : [str] = split(text[position..end]);
+            if words[0] == "#version" {
+                has_version = true;
+                check_version(words, at, report);
+            } elif words[0] == "#include" {
+                include(words, at, result, report);
+            } else {
+                report.add(Code::Syntax, at, f"unknown directive `{words[0]}`", "there are `#version vise 1` and `#include`; for constants use `const float NAME = 1.0;`");
+            }
+            position = end;
+        } else {
+            if not has_version {
+                report.add(Code::Syntax, At { file, start: position, end: position + 1 }, "a file must start with its language version", f"add `#version vise {LANGUAGE_VERSION}` in the first line");
+                has_version = true;
+            }
+            let token : Token = read_token(text, position, file) ?? {
+                report.add(Code::Syntax, At { file, start: position, end: position + 1 }, "unexpected character");
+                return;
+            };
+            position = token.at.end;
+            result.push(token);
+        }
+    }
+}
+
+// ---------- dyrektywy ----------
+
+fn check_version(words : [str], at : At, mut report : Report) -> unit {
+    if words.len() != 3 or words[1] != "vise" or words[2] != LANGUAGE_VERSION {
+        report.add(Code::Syntax, at, "unsupported language version", f"this compiler knows `#version vise {LANGUAGE_VERSION}`");
+    }
+}
+
+fn include(words : [str], at : At, mut result : [Token], mut report : Report) -> unit {
+    let quoted : str = if words.len() == 2 { words[1] } else { "" };
+    if quoted.len() < 3 {
+        report.add(Code::Include, at, "expected a file to include", "write `#include \"file.vise\"` or `#include <ui>`");
+        return;
+    }
+    let name : str = quoted[1..quoted.len() - 1];
+    let last : u8 = quoted[quoted.len() - 1];
+    let mut path : str = "";
+    if quoted[0] == '"' as u8 and last == '"' as u8 {
+        path = f"{source::directory(report.sources[at.file].path)}{name}";
+    } elif quoted[0] == '<' as u8 and last == '>' as u8 {
+        path = source::library_file(name) ?? {
+            report.add(Code::Include, at, f"there is no library file `{name}`", "library files are searched in `vise/include` of every directory in XORE_PATH");
+            return;
+        };
+    }
+    let full : str = fs::canonicalize(path) ?? {
+        report.add(Code::Include, at, f"cannot find `{name}`");
+        return;
+    };
+    // Ten sam plik dołącza się tylko raz.
+    for known in report.sources {
+        if (fs::canonicalize(known.path) ?? "") == full {
+            return;
+        }
+    }
+    let text : str = fs::read_file(path) catch {
+        report.add(Code::Include, at, f"cannot read `{name}`");
+        return;
+    };
+    read_source(path, text, result, report);
+}
+
+// Koniec dyrektywy: koniec linii albo komentarz `//`.
+fn directive_end(text : str, start : usize) -> usize {
+    let end : usize = line_end(text, start);
+    let mut last : usize = start;
+    for index in start..end {
+        if starts_with(text, index, "//") {
+            break;
+        }
+        if not is_space(text[index]) {
+            last = index + 1;
+        }
+    }
+    last
+}
+
+fn split(text : str) -> [str] {
+    let mut words : [str] = [];
+    let mut start : usize = 0;
+    for index in 0..text.len() + 1 {
+        if index == text.len() or is_space(text[index]) {
+            if index > start {
+                words.push(text[start..index]);
+            }
+            start = index + 1;
+        }
+    }
+    words
+}
+
+// ---------- jeden token ----------
+
+fn read_token(text : str, start : usize, file : usize) -> Token? {
+    let c : u8 = text[start];
+    if is_name_start(c) {
+        let mut end : usize = start + 1;
+        while end < text.len() and (is_name_start(text[end]) or is_digit(text[end])) {
+            end += 1;
+        }
+        return some(token(Kind::Name, text, start, end, file));
+    }
+    if is_digit(c) or (c == '.' as u8 and start + 1 < text.len() and is_digit(text[start + 1])) {
+        return some(read_number(text, start, file));
+    }
+    if start + 2 <= text.len() and not is_space(text[start + 1]) and contains(DOUBLE, text[start..start + 2]) {
+        return some(token(Kind::Symbol, text, start, start + 2, file));
+    }
+    if contains(SINGLE, text[start..start + 1]) {
+        return some(token(Kind::Symbol, text, start, start + 1, file));
+    }
+    none
+}
+
+fn token(kind : Kind, text : str, start : usize, end : usize, file : usize) -> Token {
+    Token { kind, text: text[start..end], at: At { file, start, end } }
+}
+
+// Tekst liczby jest od razu w zapisie xore: `1.` → `1.0`, `.5f` → `0.5`.
+fn read_number(text : str, start : usize, file : usize) -> Token {
+    let whole_end : usize = digits_end(text, start);
+    let whole : str = if whole_end > start { text[start..whole_end] } else { "0" };
+    let mut end : usize = whole_end;
+    let mut part : str = "0";
+    let mut exponent : str = "";
+    let mut is_float : bool = false;
+    if end < text.len() and text[end] == '.' as u8 {
+        is_float = true;
+        let part_start : usize = end + 1;
+        end = digits_end(text, part_start);
+        if end > part_start {
+            part = text[part_start..end];
+        }
+    }
+    if end < text.len() and (text[end] == 'e' as u8 or text[end] == 'E' as u8) {
+        let mut power : usize = end + 1;
+        if power < text.len() and (text[power] == '-' as u8 or text[power] == '+' as u8) {
+            power += 1;
+        }
+        let power_end : usize = digits_end(text, power);
+        if power_end > power {
+            is_float = true;
+            exponent = text[end..power_end];
+            end = power_end;
+        }
+    }
+    if end < text.len() and (text[end] == 'f' as u8 or text[end] == 'F' as u8) {
+        is_float = true;
+        end += 1;
+    }
+    let at : At = At { file, start, end };
+    if is_float {
+        return Token { kind: Kind::Float, text: f"{whole}.{part}{exponent}", at };
+    }
+    Token { kind: Kind::Int, text: whole, at }
+}
+
+fn digits_end(text : str, start : usize) -> usize {
+    let mut end : usize = start;
+    while end < text.len() and is_digit(text[end]) {
+        end += 1;
+    }
+    end
+}
+
+// ---------- znaki ----------
+
+public fn is_name_start(c : u8) -> bool {
+    (c >= 'a' as u8 and c <= 'z' as u8) or (c >= 'A' as u8 and c <= 'Z' as u8) or c == '_' as u8
+}
+
+public fn is_digit(c : u8) -> bool = c >= '0' as u8 and c <= '9' as u8;
+
+fn is_space(c : u8) -> bool = c == ' ' as u8 or c == '\t' as u8 or c == '\n' as u8 or c == '\r' as u8;
+
+fn starts_with(text : str, start : usize, prefix : str) -> bool {
+    start + prefix.len() <= text.len() and text[start..start + prefix.len()] == prefix
+}
+
+fn contains(text : str, part : str) -> bool {
+    for start in 0..text.len() {
+        if starts_with(text, start, part) {
+            return true;
+        }
+    }
+    false
+}
+
+fn line_end(text : str, start : usize) -> usize {
+    let mut end : usize = start;
+    while end < text.len() and text[end] != '\n' as u8 {
+        end += 1;
+    }
+    end
+}
+
+fn comment_end(text : str, start : usize) -> usize? {
+    for index in start + 2..text.len() {
+        if starts_with(text, index, "*/") {
+            return some(index + 2);
+        }
+    }
+    none
 }

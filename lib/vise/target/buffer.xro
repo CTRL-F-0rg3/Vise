@@ -1,0 +1,29 @@
+// vise::target::buffer — piksele w pamięci, 0xAARRGGBB, wiersz po wierszu od góry.
+
+extern fn calloc(count : usize, size : usize) -> usize;
+extern fn free(pointer : usize) -> unit;
+
+public const BYTES_PER_PIXEL : usize = 4;
+
+public struct Buffer {
+    public address : usize,
+    public width   : usize,
+    public height  : usize,
+    // Odległość między początkami wierszy, w pikselach.
+    public stride  : usize,
+}
+
+public fn create(width : usize, height : usize) -> Buffer? {
+    if width == 0 or height == 0 {
+        return none;
+    }
+    let address : usize = calloc(width * height, BYTES_PER_PIXEL);
+    if address == 0 {
+        return none;
+    }
+    some(Buffer { address, width, height, stride: width })
+}
+
+public fn close(buffer : Buffer) -> unit {
+    free(buffer.address);
+}

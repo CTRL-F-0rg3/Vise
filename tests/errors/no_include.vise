@@ -1,0 +1,7 @@
+// expect: V0200 cannot find `nie_ma.vise`
+#version vise 1
+#include "nie_ma.vise"
+out vec4 frag;
+void vertex() {  }
+void fragment() {  }
+

@@ -1,0 +1,43 @@
+#version vise 1
+
+// #include <ui> — kształty dla interfejsu. Odległości są w pikselach, ujemne w środku kształtu.
+
+// Prostokąt z zaokrąglonymi rogami.
+float rounded_box(vec2 point, vec2 center, vec2 half_size, float radius) {
+    vec2 corner = abs(point - center) - half_size + radius;
+    return length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0) - radius;
+}
+
+float circle(vec2 point, vec2 center, float radius) {
+    return distance(point, center) - radius;
+}
+
+// Ile piksela zajmuje kształt: gładka krawędź bez schodków.
+float coverage(float edge_distance) {
+    return clamp(0.5 - edge_distance, 0.0, 1.0);
+}
+
+// Sama ramka o grubości `width`, po wewnętrznej stronie krawędzi.
+float border(float edge_distance, float width) {
+    return coverage(edge_distance) - coverage(edge_distance + width);
+}
+
+// Miękki cień; `softness` to szerokość rozmycia.
+float shadow(float edge_distance, float softness) {
+    float t = clamp(0.5 - edge_distance / (2.0 * softness), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// Kolor `top` położony na `bottom`, oba ze zwykłą alfą.
+vec4 over(vec4 top, vec4 bottom) {
+    float alpha = top.a + bottom.a * (1.0 - top.a);
+    if (alpha <= 0.0) {
+        return vec4(0.0);
+    }
+    return vec4((top.rgb * top.a + bottom.rgb * bottom.a * (1.0 - top.a)) / alpha, alpha);
+}
+
+// Kolor z tą samą barwą i alfą pomnożoną przez `amount`.
+vec4 fade(vec4 color, float amount) {
+    return vec4(color.rgb, color.a * amount);
+}

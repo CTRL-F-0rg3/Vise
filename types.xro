@@ -1,0 +1,112 @@
+// Typy języka Vise i ich nazwy w xore.
+
+public enum Type {
+    // Wyrażenie z błędem, który już zgłoszono; pasuje do wszystkiego.
+    Invalid,
+    Void,
+    Bool,
+    Int,
+    Float,
+    // vec2..vec4
+    Vec(usize),
+    // mat2..mat4
+    Mat(usize),
+    Sampler,
+    Struct(str),
+}
+
+// Typ wbudowany o tej nazwie; struktur tu nie ma.
+public fn builtin_type(name : str) -> Type? = match name {
+    "void" => some(Type::Void),
+    "bool" => some(Type::Bool),
+    "int" => some(Type::Int),
+    "float" => some(Type::Float),
+    "vec2" => some(Type::Vec(2)),
+    "vec3" => some(Type::Vec(3)),
+    "vec4" => some(Type::Vec(4)),
+    "mat2" => some(Type::Mat(2)),
+    "mat3" => some(Type::Mat(3)),
+    "mat4" => some(Type::Mat(4)),
+    "sampler2D" => some(Type::Sampler),
+    _ => none,
+};
+
+// Nazwa w Vise; to także końcówka funkcji z `vise::vector` i `vise::builtin`.
+public fn name(ty : Type) -> str = match ty {
+    Type::Invalid => "?",
+    Type::Void => "void",
+    Type::Bool => "bool",
+    Type::Int => "int",
+    Type::Float => "float",
+    Type::Vec(size) => f"vec{size}",
+    Type::Mat(size) => f"mat{size}",
+    Type::Sampler => "sampler2D",
+    Type::Struct(text) => text,
+};
+
+public fn xore_name(ty : Type) -> str = match ty {
+    Type::Invalid | Type::Void => "unit",
+    Type::Bool => "bool",
+    Type::Int => "i32",
+    Type::Float => "f32",
+    Type::Vec(size) => f"Vec{size}",
+    Type::Mat(size) => f"Mat{size}",
+    Type::Sampler => "Texture",
+    Type::Struct(text) => text,
+};
+
+public fn is_scalar(ty : Type) -> bool = ty == Type::Int or ty == Type::Float;
+
+// Liczba składowych wektora; 1 dla liczby, 0 dla reszty.
+public fn size(ty : Type) -> usize = match ty {
+    Type::Int | Type::Float => 1,
+    Type::Vec(count) => count,
+    _ => 0,
+};
+
+public fn columns(ty : Type) -> usize = match ty {
+    Type::Mat(count) => count,
+    _ => 0,
+};
+
+// Czy wartość `from` można przypisać do `to`? Jedyna zamiana bez zapisu w kodzie to int → float.
+public fn fits(from : Type, to : Type) -> bool {
+    from == to or from == Type::Invalid or to == Type::Invalid or (from == Type::Int and to == Type::Float)
+}
+
+// ---------- składowe wektora ----------
+
+const LETTERS : str = "xyzwrgbastpq";
+
+// `"bgr"` → `[2, 1, 0]`; `none`, gdy to nie są składowe wektora o tym rozmiarze.
+public fn components(text : str, size : usize) -> [usize]? {
+    if text.len() == 0 or text.len() > 4 {
+        return none;
+    }
+    let mut result : [usize] = [];
+    let mut family : usize = 0;
+    for index in 0..text.len() {
+        let place : usize = position(text[index]) ?? { return none; };
+        // Nie miesza się `xyzw`, `rgba` i `stpq`.
+        if index > 0 and place / 4 != family {
+            return none;
+        }
+        family = place / 4;
+        if place % 4 >= size {
+            return none;
+        }
+        result.push(place % 4);
+    }
+    some(result)
+}
+
+public fn component_name(index : usize) -> str = LETTERS[index..index + 1];
+
+fn position(letter : u8) -> usize? {
+    for index in 0..LETTERS.len() {
+        if LETTERS[index] == letter {
+            return some(index);
+        }
+    }
+    none
+}

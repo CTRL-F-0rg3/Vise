@@ -1,0 +1,172 @@
+// vise-test — język i rysowanie w pamięci, bez ekranu. Błędy kompilatora sprawdza `errors.sh`.
+
+use import vise;
+use import vise::context::{Blend, Context, Cull, Depth};
+use import vise::texture;
+use import vise::texture::{Texture, Wrap};
+use import vise::vector::{vec2, vec3, vec4, Vec4};
+use crate::shaders::jezyk;
+use crate::shaders::jezyk::Jezyk;
+use crate::shaders::plaski;
+use crate::shaders::plaski::Plaski;
+
+const LANGUAGE_TESTS : i32 = 28;
+const GREEN : u32 = 0xFF00FF00;
+const BLACK : u32 = 0xFF000000;
+
+fn check(name : str, ok : bool) -> unit ! str {
+    if not ok {
+        fail f"{name}: FAIL";
+    }
+    print(f"{name}: ok");
+}
+
+fn main() -> unit ! str {
+    language()?;
+    edges()?;
+    blending()?;
+    depth_and_culling()?;
+    clipping()?;
+    textures()?;
+    print("vise-test: all ok");
+}
+
+fn language() -> unit ! str {
+    let mut ctx : Context = vise::open_buffer(4, 2) ?? { fail "brak pamięci"; };
+    let mut shader : Jezyk = jezyk::shader();
+    let mut picture : Texture = texture::from_pixels(2, 1, [0xFFFF0000, 0xFF000000]) ?? { fail "brak pamięci"; };
+    shader.picture = picture;
+    for number in 0..LANGUAGE_TESTS {
+        ctx.clear(BLACK);
+        shader.number = number;
+        whole(ctx, shader, 0);
+        check(f"język {number}", ctx.pixel(1, 0) == GREEN)?;
+    }
+    ctx.clear(BLACK);
+    shader.number = 100;
+    whole(ctx, shader, 0);
+    check("discard", ctx.pixel(1, 0) == BLACK)?;
+    shader.number = 101;
+    whole(ctx, shader, 1);
+    check("varying z liczby całkowitej", ctx.pixel(1, 0) == 0xFFFF0000)?;
+    picture.close();
+    ctx.close();
+}
+
+fn whole(mut ctx : Context, shader : Jezyk, kind : i32) -> unit {
+    let corners : [jezyk::Vertex] = [
+        jezyk::Vertex { position: vec2(-1.0, 1.0), kind },
+        jezyk::Vertex { position: vec2(1.0, 1.0), kind },
+        jezyk::Vertex { position: vec2(1.0, -1.0), kind },
+        jezyk::Vertex { position: vec2(-1.0, -1.0), kind },
+    ];
+    shader.draw_indexed(ctx, corners, [0, 1, 2, 0, 2, 3]);
+}
+
+fn triangle(mut ctx : Context, fill : Vec4, a : [f32; 3], b : [f32; 3], c : [f32; 3]) -> unit {
+    let mut shader : Plaski = plaski::shader();
+    shader.fill = fill;
+    shader.draw(ctx, [
+        plaski::Vertex { position: vec3(a[0], a[1], a[2]) },
+        plaski::Vertex { position: vec3(b[0], b[1], b[2]) },
+        plaski::Vertex { position: vec3(c[0], c[1], c[2]) },
+    ]);
+}
+
+// Wachlarz trójkątów dookoła punktu zasłania każdy piksel dokładnie raz.
+fn edges() -> unit ! str {
+    let size : usize = 64;
+    let mut ctx : Context = vise::open_buffer(size, size) ?? { fail "brak pamięci"; };
+    ctx.blend = Blend::Add;
+    let one : Vec4 = vec4(1.0 / 255.0, 0.0, 0.0, 1.0);
+    let around : [[f32; 3]] = [[-1.0, 1.0, 0.0], [0.3, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, -0.2, 0.0], [1.0, -1.0, 0.0], [-0.4, -1.0, 0.0], [-1.0, -1.0, 0.0], [-1.0, 0.7, 0.0]];
+    for index in 0..around.len() {
+        triangle(ctx, one, [0.13, -0.27, 0.0], around[index], around[(index + 1) % around.len()]);
+    }
+    let mut exact : bool = true;
+    for y in 0..size {
+        for x in 0..size {
+            exact = exact and ctx.pixel(x, y) & 0xFFFFFF == 0x010000;
+        }
+    }
+    ctx.close();
+    check("wspólne krawędzie", exact)?;
+}
+
+fn cover(mut ctx : Context, fill : Vec4, depth : f32) -> unit {
+    triangle(ctx, fill, [-1.0, -1.0, depth], [3.0, -1.0, depth], [-1.0, 3.0, depth]);
+}
+
+fn blending() -> unit ! str {
+    let mut ctx : Context = vise::open_buffer(2, 2) ?? { fail "brak pamięci"; };
+    ctx.clear(0xFF0000FF);
+    ctx.blend = Blend::Alpha;
+    cover(ctx, vec4(1.0, 0.0, 0.0, 0.4), 0.0);
+    check("przezroczystość", ctx.pixel(0, 0) == 0xFF660099)?;
+    ctx.clear(0xFF0000FF);
+    ctx.blend = Blend::Premultiplied;
+    cover(ctx, vec4(0.4, 0.0, 0.0, 0.4), 0.0);
+    check("alfa pomnożona wcześniej", ctx.pixel(1, 1) == 0xFF660099)?;
+    ctx.blend = Blend::Off;
+    cover(ctx, vec4(2.0, -1.0, 0.2, 0.0), 0.0);
+    check("bez mieszania", ctx.pixel(1, 0) == 0x00FF0033)?;
+    ctx.close();
+}
+
+fn depth_and_culling() -> unit ! str {
+    let red : Vec4 = vec4(1.0, 0.0, 0.0, 1.0);
+    let green : Vec4 = vec4(0.0, 1.0, 0.0, 1.0);
+    let mut ctx : Context = vise::open_buffer(4, 4) ?? { fail "brak pamięci"; };
+    ctx.depth = Depth::Less;
+    cover(ctx, green, -0.5);
+    cover(ctx, red, 0.5);
+    check("głębia", ctx.pixel(0, 0) == GREEN)?;
+    ctx.clear(BLACK);
+    ctx.depth = Depth::ReadOnly;
+    cover(ctx, red, -0.5);
+    cover(ctx, green, 0.5);
+    check("głębia bez zapisu", ctx.pixel(0, 0) == GREEN)?;
+    ctx.depth = Depth::Off;
+    ctx.cull = Cull::Back;
+    ctx.clear(BLACK);
+    triangle(ctx, red, [-1.0, -1.0, 0.0], [-1.0, 3.0, 0.0], [3.0, -1.0, 0.0]);
+    check("tył niewidoczny", ctx.pixel(0, 0) == BLACK)?;
+    cover(ctx, green, 0.0);
+    check("przód widoczny", ctx.pixel(0, 0) == GREEN)?;
+    ctx.close();
+}
+
+fn clipping() -> unit ! str {
+    let green : Vec4 = vec4(0.0, 1.0, 0.0, 1.0);
+    let mut ctx : Context = vise::open_buffer(8, 8) ?? { fail "brak pamięci"; };
+    ctx.clear(BLACK);
+    ctx.clip(2, 2, 3, 100);
+    cover(ctx, green, 0.0);
+    check("obszar rysowania", ctx.pixel(2, 7) == GREEN and ctx.pixel(4, 2) == GREEN and ctx.pixel(5, 2) == BLACK and ctx.pixel(2, 1) == BLACK)?;
+    ctx.unclip();
+    ctx.clear(BLACK);
+    triangle(ctx, green, [-1000.0, -1000.0, 0.0], [3000.0, -1000.0, 0.0], [-1000.0, 3000.0, 0.0]);
+    check("ogromny trójkąt", ctx.pixel(0, 0) == GREEN and ctx.pixel(7, 7) == GREEN)?;
+    ctx.clear(BLACK);
+    cover(ctx, green, 1.5);
+    check("za daleko", ctx.pixel(3, 3) == BLACK)?;
+    // Lewy brzeg obrazu ma głębię -2, prawy 2: widać tylko środek.
+    triangle(ctx, green, [-1.0, -1.0, -2.0], [3.0, -1.0, 6.0], [-1.0, 3.0, -2.0]);
+    check("przycięcie głębią", ctx.pixel(1, 4) == BLACK and ctx.pixel(2, 4) == GREEN and ctx.pixel(5, 4) == GREEN and ctx.pixel(6, 4) == BLACK)?;
+    let nothing : f32 = 0.0;
+    triangle(ctx, green, [nothing / nothing, 0.0, 0.0], [1.0 / nothing, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    check("złe liczby nie psują programu", true)?;
+    ctx.close();
+}
+
+fn textures() -> unit ! str {
+    let mut picture : Texture = texture::from_pixels(2, 1, [0xFFFF0000, 0xFF0000FF]) ?? { fail "brak pamięci"; };
+    let inside : Vec4 = picture.sample(vec2(0.25, 0.5));
+    check("środek piksela", inside.x == 1.0 and inside.z == 0.0)?;
+    check("brzeg", picture.sample(vec2(-5.0, 0.5)).x == 1.0 and picture.sample(vec2(9.0, 0.5)).z == 1.0)?;
+    picture.wrap = Wrap::Repeat;
+    check("powtarzanie", picture.sample(vec2(-0.25, 0.5)).z == 1.0 and picture.sample(vec2(1.25, 7.5)).x == 1.0)?;
+    picture.close();
+    check("zamknięta tekstura", picture.sample(vec2(0.5, 0.5)).w == 0.0)?;
+    check("zła długość listy", texture::from_pixels(2, 2, [0]) == none)?;
+}

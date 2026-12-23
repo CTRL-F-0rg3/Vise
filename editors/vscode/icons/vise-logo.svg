@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Imadło trzymające piksel w barwach gradientu. -->
+  <defs>
+    <linearGradient id="pixel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd166"/>
+      <stop offset="1" stop-color="#ff4f7b"/>
+    </linearGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b9b0ff"/>
+      <stop offset="1" stop-color="#7c6cf2"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#1e1e2e"/>
+  <rect x="18" y="98" width="78" height="11" rx="4" fill="#6a5be0"/>
+  <path d="M36 78h42l8 20H28z" fill="#5849c4"/>
+  <path d="M18 34q0-6 6-6h14q4 0 4 4v52H26q-8 0-8-8z" fill="url(#steel)"/>
+  <path d="M94 34q0-6-6-6H74q-4 0-4 4v52h16q8 0 8-8z" fill="url(#steel)"/>
+  <rect x="42" y="64" width="66" height="10" rx="3" fill="#d9d4ff"/>
+  <rect x="104" y="46" width="9" height="46" rx="4.5" fill="#8f82ff"/>
+  <rect x="44" y="32" width="24" height="24" rx="3" fill="url(#pixel)"/>
+</svg>

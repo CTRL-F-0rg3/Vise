@@ -1,0 +1,40 @@
+// Dwa panele z cieniem, każdy to jedno wywołanie `quad`.
+
+use import vise;
+use import vise::context::{Blend, Context};
+use import vise::vector::{vec2, vec4};
+use import workshop_gate::gate;
+use import workshop_gate::gate::Gate;
+use import workshop_gate::settings;
+use import kosix::proc;
+use crate::shaders::panel;
+use crate::shaders::panel::Panel;
+
+const SHOWN_FOR : u64 = 3000000000;
+
+fn main() -> unit ! str {
+    let mut error : str = "";
+    let screen : Gate = gate::open(settings::load(error) ?? { fail error; }, error) ?? { fail error; };
+    let mut ctx : Context = vise::open(screen);
+    ctx.clear(0xFF5A6E9C);
+    ctx.blend = Blend::Alpha;
+
+    let mut shader : Panel = panel::shader();
+    show_panel(ctx, shader, 80.0, 60.0, 360.0, 240.0);
+    shader.radius = 40.0;
+    shader.top_color = vec4(0.55, 0.36, 0.96, 0.9);
+    shader.bottom_color = vec4(0.96, 0.40, 0.62, 0.9);
+    show_panel(ctx, shader, 330.0, 220.0, 260.0, 180.0);
+    ctx.show();
+    proc::sleep_ns(SHOWN_FOR);
+    ctx.close();
+}
+
+// Prostokąt jest większy od panelu, żeby zmieścił się cień.
+fn show_panel(mut ctx : Context, base : Panel, x : f32, y : f32, width : f32, height : f32) -> unit {
+    let mut shader : Panel = base;
+    shader.corner = vec2(x, y);
+    shader.size = vec2(width, height);
+    let reach : f32 = shader.shade.softness + shader.shade.offset.y;
+    shader.quad(ctx, x - reach, y - reach, width + 2.0 * reach, height + 2.0 * reach);
+}

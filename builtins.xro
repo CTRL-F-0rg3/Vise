@@ -1,0 +1,109 @@
+// Tabela funkcji wbudowanych. Same funkcje są w bibliotece: `lib/vise/builtin.xro`.
+//
+// Nowa funkcja to wiersz w `find` i jej warianty w bibliotece.
+
+use crate::types;
+use crate::types::Type;
+
+public enum Shape {
+    // Osobno na każdej składowej; liczby dopasowują się do najszerszego argumentu.
+    Each,
+    // Jak `Each`, ale z samych liczb całkowitych wychodzi liczba całkowita.
+    EachOrInt,
+    // Dwa wektory (albo jeden) → liczba
+    Measure,
+    // Wektory tego samego typu → taki sam wektor
+    Direction,
+    Cross,
+    Refract,
+    Matrix,
+    // `texture(sampler, uv)`
+    Sample,
+    // `textureSize(sampler)`
+    TextureSize,
+    // `pixels(point)`
+    Pixels,
+}
+
+public struct Builtin {
+    // Nazwa w bibliotece, bez końcówki z typem.
+    public name  : str,
+    public shape : Shape,
+    // Liczba argumentów.
+    public count : usize,
+}
+
+fn row(name : str, shape : Shape, count : usize) -> Builtin? = some(Builtin { name, shape, count });
+
+public fn find(name : str, count : usize) -> Builtin? = match name {
+    "sin" | "cos" | "tan" | "asin" | "acos" => row(name, Shape::Each, 1),
+    "atan" => if count == 2 { row("atan_yx", Shape::Each, 2) } else { row(name, Shape::Each, 1) },
+    "radians" | "degrees" => row(name, Shape::Each, 1),
+    "exp" | "exp2" | "log" | "log2" | "sqrt" | "inversesqrt" => row(name, Shape::Each, 1),
+    "sign" | "floor" | "ceil" | "round" | "fract" => row(name, Shape::Each, 1),
+    "abs" => row(name, Shape::EachOrInt, 1),
+    "mod" | "pow" | "step" => row(name, Shape::Each, 2),
+    "min" | "max" => row(name, Shape::EachOrInt, 2),
+    "clamp" => row(name, Shape::EachOrInt, 3),
+    "mix" | "smoothstep" => row(name, Shape::Each, 3),
+    "length" => row(name, Shape::Measure, 1),
+    "distance" | "dot" => row(name, Shape::Measure, 2),
+    "normalize" => row(name, Shape::Direction, 1),
+    "reflect" => row(name, Shape::Direction, 2),
+    "refract" => row(name, Shape::Refract, 3),
+    "cross" => row(name, Shape::Cross, 2),
+    "transpose" | "inverse" => row(name, Shape::Matrix, 1),
+    "texture" => row(name, Shape::Sample, 2),
+    "textureSize" => row(name, Shape::TextureSize, 1),
+    "pixels" => row(name, Shape::Pixels, 1),
+    _ => none,
+};
+
+// Typ, do którego dopasowują się argumenty; `none`, gdy funkcja takich nie przyjmuje.
+public fn common_type(builtin : Builtin, arguments : [Type]) -> Type? {
+    match builtin.shape {
+        Shape::Each => widest(arguments, false),
+        Shape::EachOrInt => widest(arguments, true),
+        Shape::Measure | Shape::Direction => same_numbers(arguments),
+        Shape::Refract => if types::fits(arguments[2], Type::Float) { same_numbers([arguments[0], arguments[1]]) } else { none },
+        Shape::Cross => if arguments[0] == Type::Vec(3) and arguments[1] == Type::Vec(3) { some(Type::Vec(3)) } else { none },
+        Shape::Matrix => if types::columns(arguments[0]) > 0 { some(arguments[0]) } else { none },
+        Shape::Sample => if arguments[0] == Type::Sampler and arguments[1] == Type::Vec(2) { some(Type::Vec(2)) } else { none },
+        Shape::TextureSize => if arguments[0] == Type::Sampler { some(Type::Sampler) } else { none },
+        Shape::Pixels => if arguments[0] == Type::Vec(2) { some(Type::Vec(2)) } else { none },
+    }
+}
+
+public fn result(builtin : Builtin, common : Type) -> Type = match builtin.shape {
+    Shape::Measure => Type::Float,
+    Shape::Sample | Shape::Pixels => Type::Vec(4),
+    Shape::TextureSize => Type::Vec(2),
+    _ => common,
+};
+
+fn widest(arguments : [Type], keep_int : bool) -> Type? {
+    let mut size : usize = 1;
+    let mut all_int : bool = keep_int;
+    for argument in arguments {
+        let own_size : usize = types::size(argument);
+        if own_size == 0 or (own_size > 1 and size > 1 and own_size != size) {
+            return none;
+        }
+        size = if own_size > size { own_size } else { size };
+        all_int = all_int and argument == Type::Int;
+    }
+    some(if all_int { Type::Int } elif size == 1 { Type::Float } else { Type::Vec(size) })
+}
+
+fn same_numbers(arguments : [Type]) -> Type? {
+    let mut found : Type = if arguments[0] == Type::Int { Type::Float } else { arguments[0] };
+    if types::size(found) == 0 {
+        return none;
+    }
+    for argument in arguments {
+        if not types::fits(argument, found) {
+            return none;
+        }
+    }
+    some(found)
+}

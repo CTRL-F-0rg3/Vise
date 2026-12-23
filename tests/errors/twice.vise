@@ -1,0 +1,7 @@
+// expect: V0300 `a` is defined twice
+#version vise 1
+uniform int a; uniform float a;
+out vec4 frag;
+void vertex() {  }
+void fragment() {  }
+

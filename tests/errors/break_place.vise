@@ -1,0 +1,7 @@
+// expect: V0100 there is no loop here
+#version vise 1
+
+out vec4 frag;
+void vertex() {  }
+void fragment() { break; }
+
